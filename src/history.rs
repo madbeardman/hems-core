@@ -108,7 +108,7 @@ pub(crate) const MODELLING_SAMPLE_FILTER: &str = "
 
 fn migrate(db: &mut Connection) -> Result<(), Error> {
     let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-    if version > 1 {
+    if version > 5 {
         return Err("History database is newer than this binary".into());
     }
     if version == 0 {
@@ -143,6 +143,62 @@ fn migrate(db: &mut Connection) -> Result<(), Error> {
          ON samples(sampled_at, metric, value, observed_at, unit, fetched_at)
          WHERE {MODELLING_SAMPLE_FILTER}"
     ))?;
+    if version < 2 {
+        let tx = db.transaction()?;
+        tx.execute_batch(
+            "CREATE TABLE household_plans (
+            plan_date TEXT PRIMARY KEY NOT NULL,
+            usage_rating INTEGER CHECK (usage_rating BETWEEN 0 AND 10),
+            day_type TEXT,
+            notes TEXT NOT NULL,
+            free_windows TEXT NOT NULL
+        );
+        PRAGMA user_version=2;",
+        )?;
+        tx.commit()?;
+    }
+    if version < 3 {
+        let tx = db.transaction()?;
+        tx.execute_batch(
+            "ALTER TABLE household_plans ADD COLUMN demand_forecast TEXT;
+             PRAGMA user_version=3;",
+        )?;
+        tx.commit()?;
+    }
+    if version < 4 {
+        let tx = db.transaction()?;
+        tx.execute_batch(
+            "ALTER TABLE household_plans ADD COLUMN forecast_at INTEGER;
+             ALTER TABLE household_plans ADD COLUMN forecast_origin TEXT;
+             CREATE TABLE household_actuals (
+                 day TEXT PRIMARY KEY NOT NULL,
+                 actual_kwh REAL,
+                 covered_seconds INTEGER NOT NULL,
+                 reconciled_at INTEGER NOT NULL
+             );
+             PRAGMA user_version=4;",
+        )?;
+        tx.commit()?;
+    }
+    if version < 5 {
+        let tx = db.transaction()?;
+        tx.execute_batch(
+            "CREATE TABLE weather_snapshots (
+                 site TEXT NOT NULL, kind TEXT NOT NULL, target_day TEXT NOT NULL,
+                 retrieved_at INTEGER NOT NULL, daily TEXT NOT NULL, hourly TEXT NOT NULL,
+                 PRIMARY KEY (site, kind, target_day, retrieved_at)
+             );
+             CREATE INDEX weather_snapshots_retention ON weather_snapshots(retrieved_at);
+             CREATE TABLE weather_refresh (
+                 site TEXT NOT NULL, kind TEXT NOT NULL, attempted_at INTEGER,
+                 succeeded_at INTEGER, next_at INTEGER NOT NULL, error TEXT,
+                 failures INTEGER NOT NULL, archive_through TEXT,
+                 PRIMARY KEY (site, kind)
+             );
+             PRAGMA user_version=5;",
+        )?;
+        tx.commit()?;
+    }
     Ok(())
 }
 fn sample(
@@ -347,15 +403,36 @@ fn snapshot(
 pub fn start(
     history: History,
     state: crate::api::AppState,
+    demand_model: crate::planner::DemandModel,
+    mut weather: Option<crate::weather::Collector>,
     mut stop: tokio::sync::watch::Receiver<bool>,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(Duration::from_secs(history.config.interval));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut planner_date = None;
+        let mut next_reconciliation = tokio::time::Instant::now();
         let mut schedules = tokio::time::Instant::now() - Duration::from_secs(300);
         loop {
             tokio::select! { _ = stop.changed() => break, _ = tick.tick() => {} }
             let cycle = async {
+                let today = crate::planner::london_today(Utc::now());
+                if planner_date != Some(today) {
+                    match crate::planner::roll_week(&history, demand_model).await {
+                        Ok(_) => planner_date = Some(today),
+                        Err(error) => eprintln!("Planner rollover failed: {error}"),
+                    }
+                }
+                if tokio::time::Instant::now() >= next_reconciliation {
+                    match crate::demand_accuracy::reconcile(&history).await {
+                        Ok(true) => {} // Continue a catch-up batch on the next collection tick.
+                        Ok(false) => {
+                            next_reconciliation =
+                                tokio::time::Instant::now() + Duration::from_secs(1800)
+                        }
+                        Err(error) => eprintln!("Household demand reconciliation failed: {error}"),
+                    }
+                }
                 let (battery, energy) = tokio::join!(
                     crate::api::history_battery(state.clone()),
                     crate::api::history_energy(state.clone())
@@ -381,7 +458,21 @@ pub fn start(
                     }
                 }
             };
-            tokio::select! { _ = stop.changed() => break, result = tokio::time::timeout(Duration::from_secs(180),cycle) => { if result.is_err() { eprintln!("History collection timed out"); } } }
+            let weather_tick = async {
+                if let Some(weather) = &mut weather
+                    && let Err(error) = weather.tick(&history).await
+                {
+                    eprintln!("Weather history update failed: {error}");
+                }
+            };
+            tokio::select! {
+                _ = stop.changed() => break,
+                (result, _) = async {
+                    tokio::join!(tokio::time::timeout(Duration::from_secs(180), cycle), weather_tick)
+                } => {
+                    if result.is_err() { eprintln!("History collection timed out"); }
+                }
+            }
         }
     })
 }
@@ -502,12 +593,12 @@ mod tests {
         assert_eq!(
             db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
                 .unwrap(),
-            1
+            5
         );
-        for table in ["samples", "snapshots", "prices"] {
+        for table in ["samples", "snapshots", "prices", "household_plans"] {
             db.prepare(&format!("SELECT * FROM {table}")).unwrap();
         }
-        db.execute_batch("PRAGMA user_version=2").unwrap();
+        db.execute_batch("PRAGMA user_version=6").unwrap();
         assert!(migrate(&mut db).is_err());
         let mut broken = Connection::open_in_memory().unwrap();
         broken
@@ -522,6 +613,100 @@ mod tests {
             0
         );
     }
+    #[test]
+    fn upgrading_v1_preserves_energy_history() {
+        let mut db = Connection::open_in_memory().unwrap();
+        migrate(&mut db).unwrap();
+        db.execute_batch(
+            "DROP TABLE weather_snapshots;
+             DROP TABLE weather_refresh;
+             DROP TABLE household_actuals;
+             DROP TABLE household_plans;
+             PRAGMA user_version=1;
+             INSERT INTO samples VALUES (60,'household','sample',NULL,42,'W','valid','{}');",
+        )
+        .unwrap();
+        migrate(&mut db).unwrap();
+        let value: f64 = db
+            .query_row("SELECT value FROM samples", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(value, 42.0);
+        db.prepare("SELECT * FROM household_plans").unwrap();
+    }
+
+    #[test]
+    fn upgrading_v2_preserves_planner_records_without_inventing_past_forecasts() {
+        let mut db = Connection::open_in_memory().unwrap();
+        migrate(&mut db).unwrap();
+        db.execute_batch(
+            "DROP TABLE weather_snapshots;
+             DROP TABLE weather_refresh;
+             DROP TABLE household_actuals;
+             ALTER TABLE household_plans DROP COLUMN forecast_at;
+             ALTER TABLE household_plans DROP COLUMN forecast_origin;
+             ALTER TABLE household_plans DROP COLUMN demand_forecast;
+             PRAGMA user_version=2;
+             INSERT INTO household_plans (plan_date, usage_rating, day_type, notes, free_windows) VALUES ('2026-11-12', 0, 'wfh', 'saved note', '[]');",
+        )
+        .unwrap();
+        migrate(&mut db).unwrap();
+        let row = db
+            .query_row(
+                "SELECT plan_date, usage_rating, day_type, notes, free_windows, demand_forecast
+             FROM household_plans",
+                [],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, u8>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, String>(3)?,
+                        row.get::<_, String>(4)?,
+                        row.get::<_, Option<String>>(5)?,
+                    ))
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            row,
+            (
+                "2026-11-12".into(),
+                0,
+                "wfh".into(),
+                "saved note".into(),
+                "[]".into(),
+                None
+            )
+        );
+    }
+
+    #[test]
+    fn upgrading_v3_keeps_existing_forecasts_with_unknown_metadata() {
+        let mut db = Connection::open_in_memory().unwrap();
+        migrate(&mut db).unwrap();
+        db.execute_batch(
+            r#"DROP TABLE weather_snapshots;
+             DROP TABLE weather_refresh;
+             DROP TABLE household_actuals;
+               ALTER TABLE household_plans DROP COLUMN forecast_at;
+               ALTER TABLE household_plans DROP COLUMN forecast_origin;
+               PRAGMA user_version=3;
+               INSERT INTO household_plans VALUES
+               ('2026-11-12', 7, 'in_office', '', '[]',
+                '{"expected_demand_kwh":11.5,"model":{"baseline_rating":4,"baseline_kwh":8.5,"increment_kwh":1.0}}');"#,
+        ).unwrap();
+        migrate(&mut db).unwrap();
+        let saved: f64 = db
+            .query_row(
+                "SELECT json_extract(demand_forecast, '$.expected_demand_kwh') FROM household_plans
+             WHERE forecast_at IS NULL AND forecast_origin IS NULL",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(saved, 11.5);
+    }
+
     #[tokio::test]
     async fn restart_and_duplicate_fetches_keep_first_seen_and_revisions() {
         let path = std::env::temp_dir().join(format!(
@@ -721,7 +906,7 @@ mod tests {
         task.abort();
     }
     #[tokio::test]
-    async fn collector_can_stop_during_an_upstream_outage() {
+    async fn collector_rolls_the_planner_at_startup_and_stops_during_an_outage() {
         let h = History::open(config(":memory:".into())).unwrap();
         let state = crate::api::AppState {
             ha: crate::home_assistant::HomeAssistantClient::new(
@@ -732,8 +917,48 @@ mod tests {
             collection: crate::api::CollectionConfig::from_env().unwrap(),
         };
         let (tx, rx) = tokio::sync::watch::channel(false);
-        let worker = start(h, state, rx);
-        tokio::task::yield_now().await;
+        let today = crate::planner::london_today(Utc::now());
+        let target = (today + chrono::Days::new(7)).to_string();
+        h.run(move |db| {
+            db.execute(
+                "INSERT INTO household_plans (plan_date, usage_rating, day_type, notes, free_windows) VALUES (?1, 7, 'in_office', '', '[]')",
+                [today.to_string()],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+
+        let worker = start(
+            h.clone(),
+            state,
+            crate::planner::DemandModel::default(),
+            None,
+            rx,
+        );
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let target = target.clone();
+                let rating = h
+                    .run(move |db| {
+                        Ok(db
+                            .query_row(
+                                "SELECT usage_rating FROM household_plans WHERE plan_date=?1",
+                                [target],
+                                |row| row.get::<_, u8>(0),
+                            )
+                            .optional()?)
+                    })
+                    .await
+                    .unwrap();
+                if rating == Some(7) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
         tx.send(true).unwrap();
         tokio::time::timeout(Duration::from_secs(1), worker)
             .await

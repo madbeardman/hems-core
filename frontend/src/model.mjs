@@ -142,3 +142,21 @@ export function gridExportView(source, period, now = Date.now()) {
   }
   return report;
 }
+
+export const plannerUsageBands = [
+  { max: 2, colour: 'green', label: 'Very light' },
+  { max: 4, colour: 'lime', label: 'Light' },
+  { max: 6, colour: 'yellow', label: 'Moderate' },
+  { max: 8, colour: 'orange', label: 'Heavy' },
+  { max: 10, colour: 'red', label: 'Very heavy' },
+];
+const plannerUsageUnset = { colour: 'grey', label: 'Not set' };
+
+export function plannerUsage(rating) {
+  if (!Number.isInteger(rating) || rating < 0) return plannerUsageUnset;
+  return plannerUsageBands.find(band => rating <= band.max) ?? plannerUsageUnset;
+}
+
+export function plannerDemandLabel(kwh) {
+  return Number.isFinite(kwh) ? `${kwh.toFixed(1)} kWh` : '';
+}

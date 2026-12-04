@@ -327,18 +327,36 @@ fn solar_energy(readings: &[&Sample], windows: &[std::ops::Range<i64>]) -> (f64,
         let last = (readings.partition_point(|s| s.at < window.end) + 1).min(readings.len());
         for pair in readings[first..last].windows(2) {
             let (a, b) = (pair[0], pair[1]);
-            let dt = b.at - a.at;
-            let start = a.at.max(window.start);
-            let end = b.at.min(window.end);
-            if !(1..=120).contains(&dt) || end <= start {
-                continue;
+            if let Some((kwh, seconds)) = integrate_power((a.at, a.value), (b.at, b.value), window)
+            {
+                energy += kwh;
+                covered += seconds;
             }
-            let watts_at = |at| a.value + (b.value - a.value) * (at - a.at) as f64 / dt as f64;
-            energy += (watts_at(start) + watts_at(end)) / 2. * (end - start) as f64 / 3_600_000.;
-            covered += end - start;
         }
     }
     (energy, covered)
+}
+
+pub(crate) const MAX_POWER_GAP_SECONDS: i64 = 120;
+
+/// Trapezoidal integration clipped to the requested period, in kWh and covered seconds.
+pub(crate) fn integrate_power(
+    a: (i64, f64),
+    b: (i64, f64),
+    window: &std::ops::Range<i64>,
+) -> Option<(f64, i64)> {
+    let dt = b.0 - a.0;
+    let start = a.0.max(window.start);
+    let end = b.0.min(window.end);
+    if !(1..=MAX_POWER_GAP_SECONDS).contains(&dt) || end <= start {
+        return None;
+    }
+    let watts_at = |at| a.1 + (b.1 - a.1) * (at - a.0) as f64 / dt as f64;
+    let seconds = end - start;
+    Some((
+        (watts_at(start) + watts_at(end)) / 2. * seconds as f64 / 3_600_000.,
+        seconds,
+    ))
 }
 
 // Read the newest collector result, including invalid rows, so an explicit

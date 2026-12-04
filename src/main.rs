@@ -1,11 +1,14 @@
 mod api;
 mod config;
 mod costs;
+mod demand_accuracy;
 mod export_calibration;
 mod frontend;
 mod history;
 mod home_assistant;
 mod modelling;
+mod planner;
+mod weather;
 
 use axum::Router;
 use config::Config;
@@ -27,6 +30,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         collection: api::CollectionConfig::from_env()?,
     };
 
+    let weather_config = weather::Config::from_env().map_err(|error| error.to_string())?;
+    let weather_collector = weather_config
+        .clone()
+        .map(weather::Collector::new)
+        .transpose()
+        .map_err(|error| error.to_string())?;
+    let demand_model = planner::DemandModel::from_env()?;
     let history =
         history::History::open(history::HistoryConfig::from_env().map_err(|e| e.to_string())?)
             .map_err(|_| "Unable to open/migrate history database")?;
@@ -35,7 +45,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let costs = costs::CostsState::from_env(state.ha.clone())?;
     let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
     let cost_collector = costs::start(costs.clone(), history.clone(), stop_rx.clone());
-    let collector = history::start(history.clone(), state.clone(), stop_rx.clone());
+    let collector = history::start(
+        history.clone(),
+        state.clone(),
+        demand_model,
+        weather_collector,
+        stop_rx.clone(),
+    );
     let app = Router::new()
         .nest(
             "/api/modelling",
@@ -43,6 +59,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 history.clone(),
                 modelling::Settings::from_env().map_err(|e| e.to_string())?,
             ),
+        )
+        .nest(
+            "/api/planner",
+            planner::router(history.clone(), demand_model, weather_config),
+        )
+        .nest(
+            "/api/demand-accuracy",
+            demand_accuracy::router(history.clone()),
         )
         .nest("/api/history", history::router(history))
         .merge(frontend::router())

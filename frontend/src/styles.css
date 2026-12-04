@@ -31,3 +31,228 @@
 #modelling details p, #modelling details ul { font-size: .85rem; }
 
 .flow-stack{display:grid;align-content:start;gap:inherit;min-width:0}
+
+@media (max-width: 380px) {
+  .forecast-array { grid-template-columns: minmax(0, 1fr); }
+}
+
+.planner-card { margin-top: 16px; }
+.planner-card > .small { margin-top: 8px; }
+#planner-status:empty { margin: 0; }
+.planner-days {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 16px;
+}
+[data-usage="green"] { --planner-usage: #22c55e; }
+[data-usage="lime"] { --planner-usage: #84cc16; }
+[data-usage="yellow"] { --planner-usage: #eab308; }
+[data-usage="orange"] { --planner-usage: #fb923c; }
+[data-usage="red"] { --planner-usage: #ff6868; }
+[data-usage="grey"] { --planner-usage: #94a3b8; }
+.planner-day {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-rows: auto 4px auto minmax(32px, 1fr) auto;
+  grid-template-areas: "date chevron" "indicator indicator" "usage usage" "kind kind" "draft free";
+  align-items: start;
+  gap: 6px 4px;
+  min-height: 190px;
+  min-width: 0;
+  border-color: var(--border);
+  padding: 9px;
+  text-align: left;
+  --planner-day-bg: #121d2c;
+  background: var(--planner-day-bg);
+  font-size: .72rem;
+  line-height: 1.25;
+}
+.planner-day:hover { border-color: #64748b; --planner-day-bg: #18263a; }
+.planner-day[aria-expanded="true"] { border-color: var(--blue); --planner-day-bg: #18263a; }
+.planner-day-heading { grid-area: date; min-width: 0; }
+.planner-date { display: grid; gap: 3px; }
+.planner-day:has(.planner-day-weather:not([hidden])) {
+  grid-template-rows: auto auto 4px auto minmax(24px, 1fr) auto;
+  grid-template-areas: "date chevron" "weather weather" "indicator indicator" "usage usage" "kind kind" "draft free";
+}
+.planner-day-weather {
+  grid-area: weather;
+  display: grid;
+  grid-template-columns: 34px minmax(0, 1fr);
+  align-items: center;
+  gap: 6px;
+  block-size: 2.65rem;
+  container-type: inline-size;
+}
+.planner-weather-icon { position: relative; display: block; width: 34px; height: 34px; color: #a7b5c7; }
+.planner-weather-icon:empty { display: none; }
+.planner-weather-icon:empty + .planner-weather-details { grid-column: 1 / -1; }
+.planner-weather-icon svg { display: block; width: 100%; height: 100%; }
+.planner-weather-icon[data-weather-icon="sun"] { color: #edc574; }
+.planner-weather-icon[data-weather-icon="rain"] { color: #83b8ed; }
+.planner-weather-icon[data-weather-icon="snow"] { color: #c9e5f7; }
+.planner-weather-icon[data-weather-icon="storm"] { color: #d9b780; }
+.planner-weather-icon[data-weather-icon="partly-cloudy"] svg {
+  position: absolute;
+  width: 26px;
+  height: 26px;
+}
+.planner-weather-icon[data-weather-icon="partly-cloudy"] svg:first-child { inset: 0 auto auto 0; color: #edc574; }
+.planner-weather-icon[data-weather-icon="partly-cloudy"] svg:last-child { inset: auto 0 0 auto; fill: var(--planner-day-bg); }
+.planner-weather-details { display: grid; gap: 2px; min-width: 0; }
+.planner-weather-temperatures {
+  color: var(--text);
+  font-size: clamp(.55rem, calc((100cqi - 40px) / 5.8), .9rem);
+  font-weight: 650;
+  line-height: 1.12;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.planner-weather-temperatures span { padding-inline: clamp(0px, calc((100cqi - 92px) / 16), 4px); }
+.planner-weather-condition { min-width: 0; color: var(--muted); font-size: .64rem; line-height: 1.12; overflow-wrap: anywhere; }
+.planner-date strong { font-size: .95rem; }
+.planner-date span { color: var(--muted); }
+.planner-day > svg, .planner-kind svg, .planner-free svg, .planner-windows legend svg { width: 16px; height: 16px; }
+.planner-chevron { grid-area: chevron; color: var(--muted); }
+.planner-day[aria-expanded="true"] .planner-chevron { transform: rotate(180deg); color: var(--blue); }
+.planner-indicator { grid-area: indicator; background: var(--planner-usage); border-radius: 4px; align-self: stretch; }
+.planner-day-usage { grid-area: usage; display: grid; gap: 2px; color: var(--planner-usage); }
+.planner-day-usage strong { font-size: 1.2rem; font-variant-numeric: tabular-nums; }
+.planner-demand { display: grid; gap: 2px; margin-top: 4px; color: var(--muted); }
+.planner-demand strong { font-size: .85rem; color: var(--text); overflow-wrap: anywhere; }
+.planner-kind { grid-area: kind; display: flex; flex-wrap: wrap; align-items: center; gap: 3px; color: var(--muted); }
+.planner-suggestion { flex-basis: 100%; }
+.planner-free { grid-area: free; align-self: center; justify-self: end; }
+.planner-free svg { display: block; }
+.planner-draft { grid-area: draft; align-self: center; color: var(--yellow); }
+.planner-visually-hidden { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.planner-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px 14px;
+  margin: 12px 0 0;
+  padding: 0;
+  list-style: none;
+  color: var(--muted);
+}
+.planner-legend li { display: flex; align-items: center; gap: 6px; }
+.planner-legend li::before { content: ''; width: 8px; height: 8px; border-radius: 50%; background: var(--planner-usage); }
+.planner-editor {
+  grid-column: 1 / -1;
+  min-width: 0;
+  margin-top: 4px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: clamp(12px, 2vw, 20px);
+  background: #101925;
+}
+.planner-editor-heading { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 16px; }
+.planner-editor-heading h3 { margin: 0; font-size: 1rem; }
+.planner-editor-heading h3:focus-visible { outline: 3px solid var(--yellow); outline-offset: 4px; }
+.planner-editor-heading button { font-size: .85rem; }
+.planner-fields, .planner-rating, .planner-windows, .planner-window {
+  min-width: 0;
+  margin: 0;
+  border: 0;
+  padding: 0;
+}
+.planner-fields, .planner-window {
+  display: grid;
+  gap: 12px;
+  align-items: start;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.planner-fields { max-width: 52rem; }
+.planner-field { display: grid; gap: 4px; font-size: .85rem; }
+.planner-field :is(input[type=time], select, textarea) {
+  width: 100%;
+  min-width: 0;
+  min-height: 48px;
+  border: 1px solid #64748b;
+  border-radius: 9px;
+  padding: 8px 10px;
+  background: #0b1220;
+  color: var(--text);
+  font: inherit;
+}
+.planner-field textarea { resize: vertical; }
+.planner-field :is(select, textarea):focus-visible { outline: 3px solid var(--yellow); outline-offset: 4px; }
+.planner-rating-output { display: block; font-weight: 700; color: var(--planner-usage); }
+.planner-rating input[type=range] {
+  display: block;
+  width: 100%;
+  margin: 0;
+  min-height: 44px;
+  accent-color: var(--planner-usage);
+}
+.planner-rating-ticks { display: flex; justify-content: space-between; font-size: .72rem; color: var(--muted); }
+.planner-rating .planner-field { display: flex; flex-direction: row-reverse; align-items: center; justify-content: flex-end; min-height: 44px; }
+.planner-wide { grid-column: 1 / -1; }
+.planner-form button { justify-self: start; font-size: .85rem; max-width: 100%; }
+.planner-window-list { display: grid; gap: 10px; }
+.planner-window {
+  grid-template-columns: repeat(2, minmax(0, 1fr)) auto;
+  align-items: end;
+  background: #18212e66;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  padding: 8px 12px 12px;
+}
+.planner-form legend { color: var(--muted); font-size: .85rem; }
+.planner-windows legend svg { vertical-align: text-bottom; margin-right: 6px; }
+.planner-windows > button { margin-top: 8px; }
+.planner-fields > [role=status] { overflow-wrap: anywhere; align-self: center; }
+@media (max-width: 1099px) {
+  .planner-days { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
+@media (max-width: 600px) {
+  .planner-card { margin-top: 12px; }
+  .planner-days, .planner-fields { grid-template-columns: minmax(0, 1fr); }
+  .planner-day {
+    grid-template-columns: minmax(66px, .95fr) minmax(62px, 1fr) minmax(46px, 1fr) auto auto;
+    grid-template-rows: 1fr 4px;
+    grid-template-areas: "date usage kind free chevron" "indicator indicator indicator indicator indicator";
+    min-height: 66px;
+    align-items: center;
+  }
+  .planner-day:has(.planner-draft:not([hidden])) {
+    grid-template-rows: 1fr auto 4px;
+    grid-template-areas: "date usage kind free chevron" "draft draft draft draft draft" "indicator indicator indicator indicator indicator";
+  }
+  .planner-day:has(.planner-day-weather:not([hidden])) {
+    grid-template-rows: auto auto 4px;
+    grid-template-areas: "date date kind free chevron" "weather weather usage usage usage" "indicator indicator indicator indicator indicator";
+  }
+  .planner-day:has(.planner-day-weather:not([hidden])):has(.planner-draft:not([hidden])) {
+    grid-template-rows: auto auto auto 4px;
+    grid-template-areas: "date date kind free chevron" "weather weather usage usage usage" "draft draft draft draft draft" "indicator indicator indicator indicator indicator";
+  }
+  .planner-editor { margin: 0; }
+  .planner-window { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .planner-window button { grid-column: 1 / -1; }
+}
+
+.demand-accuracy { margin-top: 16px; }
+.demand-accuracy .card-heading, .demand-accuracy-controls { flex-wrap: wrap; }
+.demand-accuracy-controls { display: flex; align-items: center; gap: 8px; font-size: .8rem; }
+.demand-accuracy-controls select { color: var(--text); background: #0b1220; border: 1px solid #64748b; border-radius: 9px; min-height: 44px; padding: 0 8px; font: inherit; }
+.demand-accuracy #demand-accuracy-status:empty { display: none; }
+.demand-accuracy-summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(125px, 100%), 1fr)); gap: 8px; margin: 0 0 16px; }
+.demand-accuracy-summary div { padding: 10px; border: 1px solid var(--border); border-radius: 10px; }
+.demand-accuracy-summary dt { color: var(--muted); font-size: .75rem; }
+.demand-accuracy-summary dd { margin: 4px 0 0; font-weight: 700; font-variant-numeric: tabular-nums; }
+.demand-accuracy figure { margin: 0 0 12px; }
+.demand-accuracy-legend { display: flex; gap: 16px; flex-wrap: wrap; color: var(--muted); font-size: .8rem; }
+.demand-accuracy-legend span { display: inline-flex; gap: 6px; align-items: center; }
+.demand-accuracy-legend span::before { content: ''; width: 12px; height: 12px; border-radius: 2px; box-sizing: border-box; }
+.demand-accuracy-predicted-key::before { border: 2px dashed var(--blue); }
+.demand-accuracy-actual-key::before { background: var(--green); }
+.demand-accuracy-chart { overflow-x: auto; }
+.demand-accuracy-chart svg { display: block; height: auto; }
+.demand-accuracy-chart text { fill: var(--muted); font-family: inherit; font-size: 12px; }
+.demand-accuracy-predicted-bar { fill: none; stroke: var(--blue); stroke-width: 1.5; stroke-dasharray: 3 2; }
+.demand-accuracy-actual-bar { fill: var(--green); }
+.demand-accuracy table { min-width: 660px; font-variant-numeric: tabular-nums; }
+.demand-accuracy table caption { position: sticky; left: 0; }
+.demand-accuracy thead { position: sticky; top: 0; background: #121d2c; }

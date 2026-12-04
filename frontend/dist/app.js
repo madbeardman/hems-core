@@ -144,6 +144,24 @@ export function gridExportView(source, period, now = Date.now()) {
   return report;
 }
 
+export const plannerUsageBands = [
+  { max: 2, colour: 'green', label: 'Very light' },
+  { max: 4, colour: 'lime', label: 'Light' },
+  { max: 6, colour: 'yellow', label: 'Moderate' },
+  { max: 8, colour: 'orange', label: 'Heavy' },
+  { max: 10, colour: 'red', label: 'Very heavy' },
+];
+const plannerUsageUnset = { colour: 'grey', label: 'Not set' };
+
+export function plannerUsage(rating) {
+  if (!Number.isInteger(rating) || rating < 0) return plannerUsageUnset;
+  return plannerUsageBands.find(band => rating <= band.max) ?? plannerUsageUnset;
+}
+
+export function plannerDemandLabel(kwh) {
+  return Number.isFinite(kwh) ? `${kwh.toFixed(1)} kWh` : '';
+}
+
 
 export const make = (tag, text, className) => { const node = document.createElement(tag); if (text !== undefined) node.textContent = text; if (className) node.className = className; return node; };
 
@@ -602,3 +620,539 @@ async function loadModelling() {
  finally { clearTimeout(timer); button.disabled = false; button.setAttribute('aria-busy', 'false'); }
 }
 $('modelling-load').addEventListener('click', loadModelling);
+
+const plannerDayTypes = {
+  wfh: { label: 'WFH', icon: 'home' },
+  in_office: { label: 'In Office', icon: 'briefcase' },
+  non_working_day: { label: 'Non-working day', short: 'Day Off', icon: 'coffee' },
+  away_for_the_day: { label: 'Away for the day', short: 'Away', icon: 'away' },
+  on_holiday: { label: 'On holiday', short: 'Holiday', icon: 'holiday' },
+};
+const plannerWeekday = new Intl.DateTimeFormat('en-GB', { weekday: 'short', timeZone: 'UTC' });
+const plannerDate = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', timeZone: 'UTC' });
+const plannerFullDate = new Intl.DateTimeFormat('en-GB', {
+  weekday: 'long', day: 'numeric', month: 'long', timeZone: 'UTC',
+});
+const plannerLondonDate = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/London' });
+const plannerWeatherTime = new Intl.DateTimeFormat('en-GB', {
+  timeZone: 'Europe/London', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit',
+});
+const plannerWeatherIcons = { sun: 'sun', cloud: 'cloud', rain: 'rain', fog: 'fog', snow: 'snow', storm: 'bolt' };
+const plannerMobile = matchMedia('(max-width: 600px)');
+const plannerDays = new Map();
+const plannerEditor = $('planner-editor');
+const plannerEditorBody = $('planner-editor-body');
+const plannerClose = $('planner-close');
+let plannerSelected;
+let plannerSaving = false;
+let plannerCheckedDate;
+let plannerWeatherRefreshAt = Infinity;
+let plannerLoading = false;
+
+function plannerIcon(name) {
+  const icon = svgNode('svg', { 'aria-hidden': 'true', focusable: 'false' });
+  icon.append(svgNode('use', { href: `#i-${name}` }));
+  return icon;
+}
+
+function positionPlannerEditor() {
+  if (!plannerSelected || plannerEditor.contains(document.activeElement) && plannerSaving) return;
+  const focused = plannerEditor.contains(document.activeElement) ? document.activeElement : null;
+  if (plannerMobile.matches) plannerSelected.button.after(plannerEditor);
+  else $('planner-days').append(plannerEditor);
+  focused?.focus({ preventScroll: true });
+}
+
+function selectPlannerDay(day, restoreFocus = true) {
+  if (plannerSaving) return;
+  const previous = plannerSelected;
+  previous?.button.setAttribute('aria-expanded', 'false');
+  plannerSelected = day === previous ? undefined : day;
+  plannerEditor.hidden = !plannerSelected;
+  if (!plannerSelected) {
+    plannerEditorBody.replaceChildren();
+    if (restoreFocus) previous?.button.focus();
+    return;
+  }
+  plannerSelected.button.setAttribute('aria-expanded', 'true');
+  put('planner-editor-title', plannerSelected.title);
+  plannerEditorBody.replaceChildren(plannerSelected.form);
+  positionPlannerEditor();
+  $('planner-editor-title').focus();
+}
+
+function plannerField(label, control) {
+  const field = make('label', label, 'planner-field');
+  field.append(control);
+  return field;
+}
+
+function plannerDay(day) {
+  const date = new Date(day.date);
+  const title = plannerFullDate.format(date);
+  const button = make('button', undefined, 'planner-day');
+  button.type = 'button';
+  button.setAttribute('aria-expanded', 'false');
+  button.setAttribute('aria-controls', 'planner-editor');
+  const dateLabel = make('time', undefined, 'planner-date');
+  dateLabel.dateTime = day.date;
+  dateLabel.append(make('strong', plannerWeekday.format(date)), make('span', plannerDate.format(date)));
+  const heading = make('span', undefined, 'planner-day-heading');
+  const weather = make('span', undefined, 'planner-day-weather');
+  weather.hidden = true;
+  heading.append(dateLabel);
+  let weatherKey;
+  function renderWeather(enabled, forecast) {
+    if (forecast?.date !== day.date) forecast = null;
+    const label = forecast?.condition;
+    const temperatures = [forecast?.max_c, forecast?.min_c];
+    const icon = plannerWeatherIcons[forecast?.icon];
+    const partlyCloudy = icon === 'cloud' && forecast?.weather_code === 2;
+    const key = JSON.stringify([enabled, label, icon, partlyCloudy, ...temperatures]);
+    if (key === weatherKey) return;
+    weatherKey = key;
+    weather.hidden = !enabled;
+    if (!enabled) {
+      weather.replaceChildren();
+      return;
+    }
+
+    const artwork = make('span', undefined, 'planner-weather-icon');
+    artwork.dataset.weatherIcon = partlyCloudy ? 'partly-cloudy' : icon ?? '';
+    if (partlyCloudy) artwork.append(plannerIcon('sun'));
+    if (icon) artwork.append(plannerIcon(icon));
+
+    const details = make('span', undefined, 'planner-weather-details');
+    const hasTemperature = temperatures.some(Number.isFinite);
+    if (hasTemperature) {
+      const format = value => Number.isFinite(value) ? `${Math.round(value)}°` : '—';
+      const summary = make('strong', undefined, 'planner-weather-temperatures');
+      summary.append(format(temperatures[0]), make('span', '/'), format(temperatures[1]));
+      summary.setAttribute('aria-hidden', 'true');
+      const spoken = temperatures.map(value => Number.isFinite(value) ? `${Math.round(value)} degrees Celsius` : 'unavailable');
+      details.append(summary, make('span', `High ${spoken[0]}, low ${spoken[1]}`, 'planner-visually-hidden'));
+    }
+    details.append(make('span', label ?? 'Weather unavailable', 'planner-weather-condition'));
+    weather.replaceChildren(artwork, details);
+  }
+  const chevron = plannerIcon('chevron');
+  chevron.classList.add('planner-chevron');
+  const indicator = make('span', undefined, 'planner-indicator');
+  indicator.setAttribute('aria-hidden', 'true');
+  const usage = make('span', undefined, 'planner-day-usage');
+  const score = make('strong');
+  const description = make('span');
+  const demand = make('span', undefined, 'planner-demand');
+  const demandValue = make('strong');
+  demand.append(demandValue, make('span', 'Expected demand'));
+  usage.append(score, description, demand);
+  const kind = make('span', undefined, 'planner-kind');
+  const bolt = plannerIcon('bolt');
+  bolt.classList.add('yellow');
+  const free = make('span', undefined, 'planner-free');
+  free.append(bolt, make('span', 'Free electricity windows', 'planner-visually-hidden'));
+  const draft = make('span', 'Unsaved', 'planner-draft');
+  draft.hidden = true;
+  button.append(heading, chevron, weather, indicator, usage, kind, free, draft);
+
+  const form = make('form', undefined, 'planner-form');
+  const fields = make('fieldset', undefined, 'planner-fields');
+  fields.setAttribute('aria-label', `Plan for ${title}`);
+  const entry = { button, form, title, draft, renderWeather };
+  button.addEventListener('click', () => selectPlannerDay(entry));
+
+  const ratingField = make('fieldset', undefined, 'planner-rating');
+  const rating = make('input');
+  Object.assign(rating, { type: 'range', min: '0', max: '10', step: '1', value: day.usage_rating ?? 0 });
+  rating.setAttribute('aria-label', 'Expected usage, 0 to 10');
+  const ratingEnabled = make('input');
+  Object.assign(ratingEnabled, { type: 'checkbox', checked: day.usage_rating !== null });
+  const ratingOutput = make('span', undefined, 'planner-rating-output');
+  const ticks = make('div', undefined, 'planner-rating-ticks');
+  ticks.setAttribute('aria-hidden', 'true');
+  ticks.append(...[0, 5, 10].map(tick => make('span', tick)));
+  ratingField.append(make('legend', 'Expected usage'), ratingOutput,
+    plannerField('Set usage rating', ratingEnabled), rating, ticks);
+
+  function updateRating() {
+    const value = ratingEnabled.checked ? rating.valueAsNumber : null;
+    const band = plannerUsage(value);
+    rating.disabled = value === null;
+    ratingField.dataset.usage = band.colour;
+    ratingOutput.textContent = value === null ? band.label : `${value}/10 · ${band.label}`;
+    rating.setAttribute('aria-valuetext', ratingOutput.textContent);
+  }
+
+  updateRating();
+  rating.addEventListener('input', updateRating);
+  ratingEnabled.addEventListener('input', updateRating);
+
+  const type = make('select');
+  const suggestedType = plannerDayTypes[day.suggested_day_type];
+  type.add(new Option(suggestedType ? `Suggested · ${suggestedType.label}` : 'Not set', ''));
+  for (const [value, { label }] of Object.entries(plannerDayTypes)) type.add(new Option(label, value));
+  type.value = day.day_type ?? '';
+  const notes = make('textarea');
+  Object.assign(notes, { rows: 2, maxLength: 1000, value: day.notes });
+  const typeField = plannerField('Day type', type);
+  const notesField = plannerField('Notes (optional)', notes);
+  notesField.classList.add('planner-wide');
+
+  const windows = make('fieldset', undefined, 'planner-windows planner-wide');
+  const windowList = make('div', undefined, 'planner-window-list');
+  const addWindow = make('button', 'Add window');
+  addWindow.type = 'button';
+  const windowTitle = make('legend');
+  const windowBolt = plannerIcon('bolt');
+  windowBolt.classList.add('yellow');
+  windowTitle.append(windowBolt, 'Free electricity windows (optional)');
+  windows.append(windowTitle, windowList, addWindow);
+
+  function appendWindow(window = {}) {
+    const row = make('fieldset', undefined, 'planner-window');
+    const start = make('input');
+    const end = make('input');
+    for (const [input, value] of [[start, window.start], [end, window.end]]) {
+      Object.assign(input, { type: 'time', required: true, value: value ?? '' });
+    }
+    const remove = make('button', 'Remove window');
+    remove.type = 'button';
+    remove.addEventListener('click', () => {
+      const next = row.nextElementSibling?.querySelector('input');
+      row.remove();
+      addWindow.disabled = false;
+      numberWindows();
+      markDraft();
+      (next ?? addWindow).focus();
+    });
+    row.append(make('legend'), plannerField('Start', start), plannerField('End', end), remove);
+    windowList.append(row);
+    addWindow.disabled = windowList.children.length >= 24;
+    numberWindows();
+    return start;
+  }
+
+  function numberWindows() {
+    Array.from(windowList.children).forEach((row, index) => {
+      row.firstElementChild.textContent = `Window ${index + 1}`;
+      row.querySelector('button').setAttribute('aria-label', `Remove window ${index + 1}`);
+    });
+  }
+
+  function describe(plan) {
+    const band = plannerUsage(plan.usage_rating);
+    button.dataset.usage = band.colour;
+    score.textContent = plan.usage_rating === null ? '—' : `${plan.usage_rating}/10`;
+    description.textContent = band.label;
+    const demandLabel = plannerDemandLabel(plan.expected_demand_kwh);
+    demand.hidden = !demandLabel;
+    demandValue.textContent = demandLabel;
+    const savedType = plannerDayTypes[plan.day_type];
+    const dayType = savedType ?? suggestedType;
+    kind.replaceChildren();
+    if (dayType) kind.append(plannerIcon(dayType.icon));
+    kind.append(make('span', dayType ? (dayType.short ?? dayType.label) : 'Day type unset'));
+    if (!savedType && suggestedType) {
+      kind.append(make('span', 'Suggested', 'planner-suggestion'));
+    }
+    free.hidden = plan.free_windows.length === 0;
+  }
+
+  for (const window of day.free_windows) appendWindow(window);
+  describe(day);
+  addWindow.addEventListener('click', () => {
+    appendWindow().focus();
+    markDraft();
+  });
+  const savePlan = make('button', 'Save day');
+  savePlan.type = 'submit';
+  const result = make('p', '', 'small');
+  result.setAttribute('role', 'status');
+  const draftHelp = make('p', 'Save this day to keep your changes after reloading the dashboard.', 'small muted planner-wide');
+  draftHelp.hidden = true;
+  fields.append(ratingField, typeField, notesField, windows, draftHelp, savePlan, result);
+  fields.addEventListener('input', markDraft);
+  form.append(fields);
+
+  function markDraft() {
+    draft.hidden = false;
+    draftHelp.hidden = false;
+    result.textContent = '';
+  }
+
+  form.addEventListener('submit', async event => {
+    event.preventDefault();
+    if (plannerSaving) return;
+    const free_windows = Array.from(windowList.children, row => {
+      const [start, end] = row.querySelectorAll('input');
+      return { start: start.value, end: end.value };
+    });
+    const payload = {
+      usage_rating: ratingEnabled.checked ? rating.valueAsNumber : null,
+      day_type: type.value || null,
+      notes: notes.value,
+      free_windows,
+    };
+    plannerSaving = true;
+    fields.disabled = true;
+    plannerClose.disabled = true;
+    for (const { button } of plannerDays.values()) button.setAttribute('aria-disabled', 'true');
+    result.textContent = 'Saving…';
+    let saved = false;
+    try {
+      const response = await fetch(`/api/planner/${day.date}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(8000),
+      });
+      const body = await response.json();
+      if (response.ok) {
+        describe(body);
+        windowList.replaceChildren();
+        addWindow.disabled = false;
+        for (const window of body.free_windows) appendWindow(window);
+        draft.hidden = true;
+        draftHelp.hidden = true;
+        result.textContent = '';
+        saved = true;
+      } else {
+        result.textContent = body.error ?? 'Could not save this plan. Try again.';
+      }
+    } catch {
+      result.textContent = 'Could not confirm the save. Try again.';
+    } finally {
+      plannerSaving = false;
+      fields.disabled = false;
+      plannerClose.disabled = false;
+      for (const { button } of plannerDays.values()) button.removeAttribute('aria-disabled');
+      if (saved) {
+        selectPlannerDay(undefined);
+        put('planner-status', `Plan saved for ${title}.`);
+      } else {
+        positionPlannerEditor();
+        if (document.activeElement === document.body) savePlan.focus();
+      }
+    }
+  });
+
+  return entry;
+}
+
+async function loadPlanner() {
+  if (plannerLoading || plannerSaving) return;
+  plannerLoading = true;
+  const retry = $('planner-retry');
+  const hadRetryFocus = document.activeElement === retry;
+  let expiredDraft = false;
+  retry.hidden = true;
+  try {
+    const response = await fetch('/api/planner', { cache: 'no-store', signal: AbortSignal.timeout(8000) });
+    if (!response.ok) throw new Error('Planner unavailable');
+    const { today, days, weather } = await response.json();
+    if (plannerSaving) return;
+    const dates = new Set(days.map(day => day.date));
+    for (const [date, entry] of plannerDays) {
+      if (!dates.has(date)) {
+        expiredDraft ||= !entry.draft.hidden;
+        if (plannerSelected === entry) selectPlannerDay(undefined, false);
+        entry.button.remove();
+        plannerDays.delete(date);
+      }
+    }
+    for (const day of days) {
+      let entry = plannerDays.get(day.date);
+      if (!entry) {
+        entry = plannerDay(day);
+        plannerDays.set(day.date, entry);
+        $('planner-days').append(entry.button);
+      }
+      entry.renderWeather(Boolean(weather), day.weather);
+    }
+    renderPlannerWeatherStatus(weather);
+    if (plannerCheckedDate !== today) positionPlannerEditor();
+    plannerCheckedDate = today;
+    put('planner-status', expiredDraft ? 'A date with unsaved changes rolled out of the planner.' : '');
+    if (hadRetryFocus) $('planner-days').querySelector('.planner-day')?.focus();
+  } catch {
+    put('planner-status', 'Could not load household plans. Try again.');
+    retry.hidden = false;
+    if (Number.isFinite(plannerWeatherRefreshAt)) plannerWeatherRefreshAt = Date.now() + 5 * 60000;
+    if (hadRetryFocus) retry.focus();
+  } finally {
+    plannerLoading = false;
+  }
+}
+
+function renderPlannerWeatherStatus(weather) {
+  $('planner-weather-meta').hidden = !weather;
+  plannerWeatherRefreshAt = Infinity;
+  if (!weather) return;
+  put('planner-weather-location', weather.location);
+  const refreshed = weather.last_success_at && new Date(weather.last_success_at);
+  const time = refreshed ? plannerWeatherTime.format(refreshed) : null;
+  const status = {
+    fresh: time ? `Updated ${time}` : 'Forecast available',
+    stale: `Updated ${time} · May be outdated`,
+    expired: `Updated ${time} · Forecast expired`,
+    unavailable: 'Forecast unavailable',
+  };
+  put('planner-weather-updated', ` · ${status[weather.freshness] ?? status.unavailable}`);
+  const due = Date.parse(weather.next_attempt_at);
+  plannerWeatherRefreshAt = Math.max(Date.now() + 5 * 60000, Number.isFinite(due) ? due + 60000 : 0);
+}
+
+function checkPlannerDate() {
+  if (!document.hidden && (plannerCheckedDate !== plannerLondonDate.format(new Date())
+    || Date.now() >= plannerWeatherRefreshAt)) loadPlanner();
+}
+
+const legendBands = [...plannerUsageBands, plannerUsage(null)];
+let legendStart = 0;
+for (const { max, colour, label } of legendBands) {
+  const item = make('li', max === undefined ? label : `${legendStart}–${max} ${label}`);
+  item.dataset.usage = colour;
+  $('planner-legend').append(item);
+  legendStart = max + 1;
+}
+plannerClose.addEventListener('click', () => selectPlannerDay(undefined));
+plannerEditor.addEventListener('keydown', event => {
+  if (event.key === 'Escape' && !event.defaultPrevented) selectPlannerDay(undefined);
+});
+plannerMobile.addEventListener('change', positionPlannerEditor);
+$('planner-retry').addEventListener('click', loadPlanner);
+document.addEventListener('visibilitychange', checkPlannerDate);
+setInterval(checkPlannerDate, 15000);
+loadPlanner();
+
+const demandAccuracyDate = new Intl.DateTimeFormat('en-GB', {
+  day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC',
+});
+const demandAccuracyStatus = {
+  complete: 'Complete',
+  provisional: 'Provisional · awaiting late readings',
+  incomplete: 'Incomplete readings',
+  unavailable: 'Actual unavailable',
+  pending: 'Awaiting reconciliation',
+};
+
+function drawDemandAccuracy(days) {
+  const host = $('demand-accuracy-chart');
+  const peak = Math.max(-Infinity, ...days.flatMap(day =>
+    [day.forecast?.expected_demand_kwh, day.actual_demand_kwh].filter(Number.isFinite)));
+  $('demand-accuracy-figure').hidden = !Number.isFinite(peak);
+  if (!Number.isFinite(peak)) {
+    host.replaceChildren();
+    return;
+  }
+
+  const top = 20;
+  const left = 45;
+  const plotHeight = 150;
+  const width = Math.max(440, days.length * 24 + left + 25);
+  const height = top + plotHeight + 30;
+  const step = (width - left - 12) / days.length;
+  const barWidth = Math.min(18, step * .28);
+  const scale = Math.max(1, peak);
+  const bottom = top + plotHeight;
+  const y = value => bottom - value / scale * plotHeight;
+  const chart = svgNode('svg', {
+    viewBox: `0 0 ${width} ${height}`, width, role: 'img',
+    'aria-label': 'Daily predicted and actual household electricity in kWh. Exact values are in the table.',
+  });
+  for (const fraction of [0, .5, 1]) {
+    const value = scale * fraction;
+    const axisY = y(value);
+    chart.append(svgNode('line', { x1: left, x2: width - 12, y1: axisY, y2: axisY, class: 'chart-grid' }));
+    const label = svgNode('text', { x: left - 6, y: axisY + 4, 'text-anchor': 'end' });
+    label.textContent = value.toFixed(1);
+    chart.append(label);
+  }
+  const spacing = Math.ceil(46 / step);
+  for (const [index, day] of days.entries()) {
+    const center = left + step * (index + .5);
+    const date = new Date(day.date);
+    for (const [className, value, x] of [
+      ['demand-accuracy-predicted-bar', day.forecast?.expected_demand_kwh, center - barWidth - 2],
+      ['demand-accuracy-actual-bar', day.actual_demand_kwh, center + 2],
+    ]) {
+      if (!Number.isFinite(value)) continue;
+      chart.append(svgNode('rect', {
+        x, y: Math.min(y(value), bottom - 1), width: barWidth,
+        height: Math.max(1, bottom - y(value)), class: className,
+      }));
+    }
+    if (index % spacing === 0) {
+      const label = svgNode('text', { x: center, y: height - 8, 'text-anchor': 'middle' });
+      label.textContent = plannerDate.format(date);
+      chart.append(label);
+    }
+  }
+  host.replaceChildren(chart);
+}
+
+function showDemandAccuracy({ summary, days }) {
+  put('demand-accuracy-predicted', plannerDemandLabel(summary.average_predicted_kwh) || '—');
+  put('demand-accuracy-actual', plannerDemandLabel(summary.average_actual_kwh) || '—');
+  put('demand-accuracy-error', plannerDemandLabel(summary.mean_absolute_error_kwh) || '—');
+  put('demand-accuracy-count', summary.valid_days);
+  put('demand-accuracy-status', summary.valid_days > 0 ? '' :
+    'Accuracy comparisons will appear when a completed London day has both a saved forecast and reliable actual readings.');
+  drawDemandAccuracy(days);
+
+  const displayNumber = (value, signed = false) => {
+    if (!Number.isFinite(value)) return '—';
+    const rounded = value.toFixed(1);
+    if (Number(rounded) === 0) return '0.0';
+    return signed && value > 0 ? `+${rounded}` : rounded;
+  };
+  const rows = [...days].reverse().map(day => {
+    const row = make('tr');
+    const date = make('th', demandAccuracyDate.format(new Date(day.date)));
+    date.scope = 'row';
+    row.append(date);
+    const type = plannerDayTypes[day.day_type];
+    const status = demandAccuracyStatus[day.actual_status];
+    const coverage = day.actual_status === 'incomplete' && day.covered_seconds !== null
+      ? ` · ${Math.floor(100 * day.covered_seconds / day.day_seconds)}% coverage`
+      : '';
+    for (const value of [
+      type?.label ?? '—',
+      Number.isInteger(day.usage_rating) ? `${day.usage_rating}/10` : '—',
+      displayNumber(day.forecast?.expected_demand_kwh),
+      displayNumber(day.actual_demand_kwh),
+      displayNumber(day.difference_kwh, true),
+      displayNumber(day.percentage_error, true),
+      `${status}${coverage}${day.forecast ? '' : ' · No forecast'}`,
+    ]) row.append(make('td', value));
+    return row;
+  });
+  $('demand-accuracy-days').replaceChildren(...rows);
+  $('demand-accuracy-content').hidden = false;
+}
+
+const demandAccuracyPeriod = $('demand-accuracy-period');
+let demandAccuracyRequest;
+async function loadDemandAccuracy() {
+  demandAccuracyRequest?.abort();
+  const request = new AbortController();
+  demandAccuracyRequest = request;
+  $('demand-accuracy-content').hidden = true;
+  $('demand-accuracy-refresh').disabled = true;
+  put('demand-accuracy-status', 'Loading completed days…');
+  try {
+    const response = await fetch(`/api/demand-accuracy?days=${demandAccuracyPeriod.value}`, {
+      cache: 'no-store', signal: AbortSignal.any([request.signal, AbortSignal.timeout(8000)]),
+    });
+    if (!response.ok) throw new Error('Accuracy unavailable');
+    const report = await response.json();
+    if (demandAccuracyRequest === request) showDemandAccuracy(report);
+  } catch {
+    if (demandAccuracyRequest === request) put('demand-accuracy-status', 'Could not load household demand accuracy. Try refreshing.');
+  } finally {
+    if (demandAccuracyRequest === request) $('demand-accuracy-refresh').disabled = false;
+  }
+}
+demandAccuracyPeriod.addEventListener('change', loadDemandAccuracy);
+$('demand-accuracy-refresh').addEventListener('click', loadDemandAccuracy);
+loadDemandAccuracy();
