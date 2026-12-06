@@ -79,6 +79,17 @@ pub struct CollectionConfig {
     forecast_confirmed: bool,
 }
 impl CollectionConfig {
+    pub(crate) fn accounting_settings(&self, hybrid_dc_to_ac: f64) -> crate::accounting::Settings {
+        crate::accounting::Settings {
+            pv_confirmed: self.pv_confirmed,
+            rate_entities: [
+                self.rates_entity.clone(),
+                self.next_day_rates_entity.clone(),
+            ],
+            hybrid_dc_to_ac,
+        }
+    }
+
     pub fn from_env() -> Result<Self, Box<dyn std::error::Error>> {
         let defaults = [
             "sensor.solis_s6_gr1p_active_power",
@@ -193,7 +204,7 @@ fn normalize(
 }
 
 // Fixed, confirmed physical FIT inverter. Never use hybrid activity to rescue it.
-const FIT_POWER_ENTITY: &str = "sensor.solis_s6_gr1p_active_power";
+pub(crate) const FIT_POWER_ENTITY: &str = "sensor.solis_s6_gr1p_active_power";
 const FIT_ACTIVITY_ENTITY: &str = "sensor.solis_s6_gr1p_dc_voltage_1";
 
 async fn energy_source(
@@ -205,61 +216,73 @@ async fn energy_source(
     let entity = state.ha.entity(id).await?;
     let now = chrono::Utc::now();
     entry["fetched_at"] = serde_json::json!(now);
+    entry["retrieval_status"] = "retrieved".into();
+    entry["device_observed_at"] = serde_json::Value::Null;
     entry["source_timestamps"] = serde_json::json!({
         "last_updated":entity.last_updated,"last_changed":entity.last_changed,"last_reported":entity.last_reported,
         "observed_at":entity.last_reported.unwrap_or(entity.last_updated),
         "timestamp_basis":"Home Assistant reports, not independent device measurement timestamps",
     });
-    match crate::home_assistant::validate(&entity, now, 300) {
-        Ok(reading) => Ok(reading),
-        Err(error) => {
-            if name == "fit_pv"
-                && id == FIT_POWER_ENTITY
-                && state.collection.pv_confirmed
-                && crate::home_assistant::reading_error_status(error.as_ref()) == "stale"
-            {
-                // Validate the old value before considering group activity. It stays
-                // an old AC report; voltage is never converted into PV power.
-                let mut old = crate::home_assistant::validate_with_age(&entity, now, None)?;
-                if normalize(&mut old, "W", false).is_ok() {
-                    let activity = tokio::time::timeout(
-                        std::time::Duration::from_secs(4),
-                        state.ha.entity(FIT_ACTIVITY_ENTITY),
-                    )
-                    .await;
-                    if let Ok(Ok(activity)) = activity {
-                        let checked_at = chrono::Utc::now();
-                        if let Ok(witness) =
-                            crate::home_assistant::validate(&activity, checked_at, 300)
-                        {
-                            if witness.unit.as_deref() == Some("V") && witness.value >= 0.0 {
-                                entry["status"] = "older_report_accepted_via_group".into();
-                                entry["freshness"] = serde_json::json!({
-                                    "status":"recent_group_activity","policy":"recent_confirmed_fit_inverter_activity",
-                                    "fetched_at":checked_at,"max_age_seconds":300,"future_tolerance_seconds":30,
-                                    "activity_source":{"entity_id":FIT_ACTIVITY_ENTITY,"status":"fresh",
-                                        "role":"same_fit_inverter_activity_not_ac_measurement",
-                                        "observed_at":witness.observed_at,"last_changed":activity.last_changed,
-                                        "last_updated":activity.last_updated,"last_reported":activity.last_reported},
-                                    "note":"Old AC power accepted using activity from the same FIT inverter; not a new AC measurement",
-                                });
-                                return Ok(old);
-                            }
-                        }
+    let reading = crate::home_assistant::validate_with_age(&entity, now, None)?;
+    let unchanged = !crate::home_assistant::report_is_recent(reading.observed_at, now);
+    entry["state_age_seconds"] = serde_json::json!(crate::home_assistant::report_age_seconds(
+        reading.observed_at,
+        now
+    ));
+    entry["status"] = if unchanged { "unchanged" } else { "valid" }.into();
+    if unchanged && name == "fit_pv" && id == FIT_POWER_ENTITY && state.collection.pv_confirmed {
+        // FIT activity is a confidence witness only, never a fresh AC measurement.
+        let mut old = crate::home_assistant::validate_with_age(&entity, now, None)?;
+        if normalize(&mut old, "W", false).is_ok() {
+            let activity = tokio::time::timeout(
+                std::time::Duration::from_secs(4),
+                state.ha.entity(FIT_ACTIVITY_ENTITY),
+            )
+            .await;
+            if let Ok(Ok(activity)) = activity {
+                let checked_at = chrono::Utc::now();
+                if let Ok(witness) = crate::home_assistant::validate(&activity, checked_at, 300) {
+                    if witness.unit.as_deref() == Some("V") && witness.value >= 0.0 {
+                        entry["status"] = "older_report_accepted_via_group".into();
+                        entry["freshness"] = serde_json::json!({
+                            "status":"recent_group_activity","policy":"recent_confirmed_fit_inverter_activity",
+                            "fetched_at":checked_at,"max_age_seconds":300,"future_tolerance_seconds":30,
+                            "activity_source":{"entity_id":FIT_ACTIVITY_ENTITY,"status":"fresh",
+                                "role":"same_fit_inverter_activity_not_ac_measurement",
+                                "observed_at":witness.observed_at,"last_changed":activity.last_changed,
+                                "last_updated":activity.last_updated,"last_reported":activity.last_reported},
+                            "note":"Old AC power accepted using activity from the same FIT inverter; not a new AC measurement",
+                        });
+                        return Ok(reading);
                     }
                 }
             }
-            Err(error)
         }
     }
+    Ok(reading)
 }
 
 fn solar_source_accepted(entry: &serde_json::Value) -> bool {
-    entry["status"] == "valid" || entry["status"] == "older_report_accepted_via_group"
+    entry["status"] == "valid" || held_state(entry)
+}
+
+fn held_state(entry: &serde_json::Value) -> bool {
+    matches!(
+        entry["status"].as_str(),
+        Some("unchanged" | "older_report_accepted_via_group")
+    ) && entry["retrieval_status"] == "retrieved"
+        && entry["reading"]["value"]
+            .as_f64()
+            .is_some_and(f64::is_finite)
+        && entry["fetched_at"]
+            .as_str()
+            .is_some_and(|s| s.parse::<chrono::DateTime<chrono::Utc>>().is_ok())
 }
 fn solar_alignment_time(entry: &serde_json::Value) -> Option<chrono::DateTime<chrono::Utc>> {
-    let value = if entry["status"] == "older_report_accepted_via_group" {
-        &entry["freshness"]["activity_source"]["observed_at"]
+    let value = if held_state(entry) {
+        // Retrieval aligns the estimate, never replaces its original observation.
+        // Same-inverter activity remains separate corroborating provenance.
+        &entry["fetched_at"]
     } else {
         &entry["reading"]["observed_at"]
     };
@@ -357,7 +380,7 @@ pub(crate) async fn control_solar(
 fn derive_stale_grid_directions(result: &mut serde_json::Map<String, serde_json::Value>) {
     let Some(net) = result
         .get("grid_net")
-        .filter(|e| e["status"] == "valid")
+        .filter(|e| e["status"] == "valid" || e["status"] == "unchanged")
         .cloned()
     else {
         return;
@@ -369,7 +392,11 @@ fn derive_stale_grid_directions(result: &mut serde_json::Map<String, serde_json:
         ("grid_import", value.max(0.0), "max(grid_net, 0)"),
         ("grid_export", (-value).max(0.0), "max(-grid_net, 0)"),
     ] {
-        let Some(original) = result.get(name).filter(|e| e["status"] == "stale").cloned() else {
+        let Some(original) = result
+            .get(name)
+            .filter(|e| matches!(e["status"].as_str(), Some("stale" | "unchanged")))
+            .cloned()
+        else {
             continue;
         };
         let mut reading = net["reading"].clone();
@@ -377,69 +404,71 @@ fn derive_stale_grid_directions(result: &mut serde_json::Map<String, serde_json:
         result.insert(
             name.into(),
             serde_json::json!({
-                "status":"derived", "entity_id":net["entity_id"], "reading":reading,
+                "status":if net["status"]=="unchanged" {"derived_unchanged"} else {"derived"},
+                "entity_id":net["entity_id"], "reading":reading,"fetched_at":net["fetched_at"],
+                "retrieval_status":net["retrieval_status"],"source_state_quality":net["status"],
                 "derived_from":"grid_net", "formula":formula, "reported_sensor":original,
             }),
         );
     }
 }
 
-// User policy: unavailable solar contributes numeric zero, with explicit
-// quality metadata. This is an assumption, never a replacement measurement.
-fn apply_solar_zero_policy(result: &mut serde_json::Map<String, serde_json::Value>) -> usize {
-    let mut assumed = 0;
-    for name in ["fit_pv", "hybrid_pv_1", "hybrid_pv_2"] {
-        if let Some(entry) = result.get_mut(name) {
-            if !solar_source_accepted(entry) {
-                entry["source_status"] = entry["status"].clone();
-                entry["status"] = "assumed_zero".into();
-                entry["value"] = serde_json::json!(0.0);
-                entry["reading"] = serde_json::json!({"value":0.0,"unit":"W"});
-                entry["assumption"] =
-                    "unavailable solar treated as zero by user policy; not a fresh measurement"
-                        .into();
-                assumed += 1;
-            }
-        }
+// Preserve the explicit, site-confirmed FIT nighttime estimate only. Hybrid
+// missing data and daylight failures remain unavailable.
+pub(crate) const FIT_NIGHT_ASSUMPTION: &str =
+    "Confirmed FIT inverter unavailable below civil twilight; estimated zero, not measured";
+
+fn apply_solar_zero_policy(
+    result: &mut serde_json::Map<String, serde_json::Value>,
+    night: bool,
+    confirmed: bool,
+) -> usize {
+    let Some(entry) = result.get_mut("fit_pv") else {
+        return 0;
+    };
+    if !night
+        || !confirmed
+        || entry["entity_id"] != FIT_POWER_ENTITY
+        || entry["status"] != "unavailable_state"
+        || entry["retrieval_status"] != "retrieved"
+    {
+        return 0;
     }
-    assumed
+    entry["source_status"] = entry["status"].clone();
+    entry["status"] = "assumed_zero".into();
+    entry["value"] = serde_json::json!(0.0);
+    entry["reading"] = serde_json::json!({"value":0.0,"unit":"W"});
+    entry["assumption"] = FIT_NIGHT_ASSUMPTION.into();
+    1
 }
 
 fn solar_public_total(
     pv: &[(f64, chrono::DateTime<chrono::Utc>)],
     confirmed: bool,
     assumed: usize,
-) -> (f64, &'static str) {
+) -> (Option<f64>, &'static str) {
     if !confirmed {
-        return (0.0, "mapping_unverified_assumed_zero");
+        return (None, "mapping_unverified");
+    }
+    if pv.len() + assumed != 3 {
+        return (None, "incomplete_sources");
     }
     if assumed == 0 {
         return match solar_total(pv, true) {
-            Some(value) => (value, "valid_estimate"),
-            None => (0.0, "unavailable_total_assumed_zero"),
+            Some(value) => (Some(value), "valid_estimate"),
+            None => (None, "timestamp_skew"),
         };
     }
-    if pv.len() + assumed != 3 {
-        return (0.0, "unavailable_total_assumed_zero");
-    }
-    if let Some((oldest, newest)) = pv
-        .iter()
-        .map(|(_, t)| t)
-        .min()
-        .zip(pv.iter().map(|(_, t)| t).max())
+    if time_span(pv.iter().map(|(_, t)| *t))
+        .is_some_and(|span| span > SOLAR_MAX_SKEW_SECONDS as f64)
     {
-        if *newest - *oldest > chrono::Duration::seconds(SOLAR_MAX_SKEW_SECONDS) {
-            return (0.0, "timestamp_skew_assumed_zero");
-        }
+        return (None, "timestamp_skew");
     }
     let sum: f64 = pv.iter().map(|(v, _)| v).sum();
     if !sum.is_finite() {
-        return (0.0, "invalid_total_assumed_zero");
+        return (None, "invalid_balance");
     }
-    (
-        if sum == 0.0 { 0.0 } else { sum },
-        "estimated_with_assumed_zero",
-    )
+    (Some(sum), "estimated_with_assumed_zero")
 }
 
 const HOUSEHOLD_AC_INPUTS: &[(&str, &str)] = &[
@@ -455,6 +484,9 @@ fn household_balance(result: &serde_json::Map<String, serde_json::Value>) -> ser
     let mut sum = 0.0;
     let mut assumed_fit = false;
     let mut times = Vec::new();
+    let mut alignment = Vec::new();
+    let mut fetched = Vec::new();
+    let mut unchanged = false;
     for &(name, _) in HOUSEHOLD_AC_INPUTS {
         entry["sources"][name] = result.get(name).cloned().unwrap_or(serde_json::Value::Null);
     }
@@ -470,7 +502,7 @@ fn household_balance(result: &serde_json::Map<String, serde_json::Value>) -> ser
             assumed_fit = true;
             continue; // Zero assumption has no observation timestamp to invent.
         }
-        if source["status"] != "valid" {
+        if source["status"] != "valid" && !held_state(source) {
             return entry;
         }
         let reading = &source["reading"];
@@ -487,12 +519,30 @@ fn household_balance(result: &serde_json::Map<String, serde_json::Value>) -> ser
         };
         sum += value;
         times.push(time);
+        let held = held_state(source);
+        unchanged |= held;
+        let retrieved = source["fetched_at"]
+            .as_str()
+            .and_then(|s| s.parse::<chrono::DateTime<chrono::Utc>>().ok());
+        if let Some(retrieved) = retrieved {
+            fetched.push(retrieved);
+        }
+        alignment.push(if held {
+            let Some(retrieved) = retrieved else {
+                return entry;
+            };
+            retrieved
+        } else {
+            time
+        });
     }
     let oldest = *times.iter().min().unwrap();
     let newest = *times.iter().max().unwrap();
     let span = (newest - oldest).num_milliseconds() as f64 / 1000.0;
     entry["observation_span_seconds"] = serde_json::json!(span);
-    if newest - oldest > chrono::Duration::seconds(120) {
+    let alignment_span = time_span(alignment.into_iter()).unwrap_or(f64::INFINITY);
+    entry["alignment_span_seconds"] = serde_json::json!(alignment_span);
+    if alignment_span > 120. {
         entry["status"] = "timestamp_skew".into();
         return entry;
     }
@@ -502,10 +552,17 @@ fn household_balance(result: &serde_json::Map<String, serde_json::Value>) -> ser
     }
     entry["status"] = if assumed_fit {
         "estimated_with_assumed_zero"
+    } else if unchanged {
+        "derived_unchanged"
     } else {
         "derived"
     }
     .into();
+    entry["fetched_at"] = serde_json::json!(fetched.into_iter().max());
+    entry["includes_unchanged_states"] = serde_json::json!(unchanged);
+    if unchanged {
+        entry["retrieval_status"] = "retrieved".into();
+    }
     entry["reading"] =
         serde_json::json!({"value":sum,"unit":"W","observed_from":oldest,"observed_to":newest});
     entry
@@ -536,13 +593,12 @@ async fn energy(State(state): State<AppState>) -> Json<serde_json::Value> {
                         matches!(name, "grid_net" | "hybrid_ac"),
                     ) {
                         Ok(()) => {
-                            if entry["status"] != "older_report_accepted_via_group" {
-                                entry["status"] = "valid".into();
-                            }
                             entry["reading"] = serde_json::to_value(&reading).unwrap();
                             if name == "fit_pv" || name.starts_with("hybrid_pv_") {
                                 pv_observed.push(reading.observed_at);
-                                if let Some(aligned) = solar_alignment_time(&entry) {
+                                if solar_source_accepted(&entry)
+                                    && let Some(aligned) = solar_alignment_time(&entry)
+                                {
                                     pv.push((reading.value, aligned));
                                 }
                             }
@@ -551,7 +607,10 @@ async fn energy(State(state): State<AppState>) -> Json<serde_json::Value> {
                     },
                     Err(error) => {
                         entry["status"] =
-                            crate::home_assistant::reading_error_status(error.as_ref()).into()
+                            crate::home_assistant::diagnostic_status(error.as_ref()).into();
+                        if entry["retrieval_status"].is_null() {
+                            entry["retrieval_status"] = "failed".into();
+                        }
                     }
                 }
             }
@@ -570,7 +629,11 @@ async fn energy(State(state): State<AppState>) -> Json<serde_json::Value> {
         }
         result.insert(name.into(), entry);
     }
-    let assumed_solar_inputs = apply_solar_zero_policy(&mut result);
+    let assumed_solar_inputs = apply_solar_zero_policy(
+        &mut result,
+        crate::modelling::telemetry_night(chrono::Utc::now()),
+        state.collection.pv_confirmed,
+    );
     derive_stale_grid_directions(&mut result);
     let calculated_household = household_balance(&result);
     result.insert("household_ac_balance".into(), calculated_household.clone());
@@ -595,7 +658,19 @@ async fn energy(State(state): State<AppState>) -> Json<serde_json::Value> {
                 .is_some_and(|e| e["status"] == "older_report_accepted_via_group")
         })
         .count();
-    if older > 0 {
+    let held = ["fit_pv", "hybrid_pv_1", "hybrid_pv_2"]
+        .iter()
+        .filter(|name| result.get(**name).is_some_and(held_state))
+        .count();
+    let held_zero = ["fit_pv", "hybrid_pv_1", "hybrid_pv_2"]
+        .iter()
+        .filter(|name| {
+            result
+                .get(**name)
+                .is_some_and(|e| held_state(e) && e["reading"]["value"].as_f64() == Some(0.))
+        })
+        .count();
+    if older > 0 || held > 0 {
         total_status = match total_status {
             "valid_estimate" => "estimated_with_older_reports",
             "estimated_with_assumed_zero" => "estimated_with_assumed_zero_and_older_reports",
@@ -607,7 +682,16 @@ async fn energy(State(state): State<AppState>) -> Json<serde_json::Value> {
         "solar_total_alignment_span_seconds".into(),
         serde_json::json!(time_span(pv.iter().map(|(_, t)| *t))),
     );
-    result.insert("solar_total_alignment_basis".into(),serde_json::json!("HA report times, using same-inverter activity time for group-accepted old values; not proof of simultaneous measurements"));
+    result.insert("solar_total_alignment_basis".into(),serde_json::json!("HA report times and retrieval times for unchanged state estimates; same-inverter activity is corroboration, not proof of simultaneous measurements"));
+    result.insert(
+        "solar_unchanged_zero_inputs".into(),
+        serde_json::json!(held_zero),
+    );
+    result.insert("solar_unchanged_inputs".into(), serde_json::json!(held));
+    result.insert(
+        "solar_unchanged_nonzero_inputs".into(),
+        serde_json::json!(held - held_zero),
+    );
     result.insert(
         "solar_assumed_zero_inputs".into(),
         serde_json::json!(assumed_solar_inputs),
@@ -780,12 +864,14 @@ mod energy_tests {
             );
         }
         for name in ["fit_pv", "hybrid_pv_1", "hybrid_pv_2"] {
-            entries.insert(name.into(),serde_json::json!({"entity_id":if name=="fit_pv" {HOUSEHOLD_AC_INPUTS[1].1} else {"sensor.fixture"},"status":"stale","value":null}));
+            entries.insert(name.into(),serde_json::json!({"entity_id":if name=="fit_pv" {HOUSEHOLD_AC_INPUTS[1].1} else {"sensor.fixture"},"status":"unavailable_state","retrieval_status":"retrieved","value":null}));
         }
-        assert_eq!(apply_solar_zero_policy(&mut entries), 3);
+        assert_eq!(apply_solar_zero_policy(&mut entries, false, true), 0);
+        assert_eq!(apply_solar_zero_policy(&mut entries, true, false), 0);
+        assert_eq!(apply_solar_zero_policy(&mut entries, true, true), 1);
         assert_eq!(entries["fit_pv"]["value"], 0.0);
         assert_eq!(entries["fit_pv"]["reading"]["value"], 0.0);
-        assert_eq!(entries["fit_pv"]["source_status"], "stale");
+        assert_eq!(entries["fit_pv"]["source_status"], "unavailable_state");
         assert!(entries["fit_pv"]["reading"].get("observed_at").is_none());
         let household = household_balance(&entries);
         assert_eq!(household["status"], "estimated_with_assumed_zero");
@@ -794,11 +880,11 @@ mod energy_tests {
         assert!(household_balance(&entries)["reading"].is_null());
         assert_eq!(
             solar_public_total(&[], true, 3),
-            (0.0, "estimated_with_assumed_zero")
+            (Some(0.0), "estimated_with_assumed_zero")
         );
         assert_eq!(
             solar_public_total(&[(50.0, now)], true, 2),
-            (50.0, "estimated_with_assumed_zero")
+            (Some(50.0), "estimated_with_assumed_zero")
         );
         assert_eq!(
             solar_public_total(
@@ -806,11 +892,11 @@ mod energy_tests {
                 true,
                 1
             ),
-            (0.0, "timestamp_skew_assumed_zero")
+            (None, "timestamp_skew")
         );
         assert_eq!(
             solar_public_total(&[], false, 3),
-            (0.0, "mapping_unverified_assumed_zero")
+            (None, "mapping_unverified")
         );
     }
 
@@ -1077,8 +1163,8 @@ mod http_tests {
             .unwrap();
         assert_eq!(body["daily"]["reading"]["value"], 1.25);
         assert_eq!(body["monthly"]["status"], "ha_entity_not_found");
-        assert_eq!(body["yearly"]["status"], "stale");
-        assert!(body["yearly"]["reading"]["value"].is_null());
+        assert_eq!(body["yearly"]["status"], "valid");
+        assert_eq!(body["yearly"]["state_quality"], "unchanged");
         assert!(body.get("cumulative").is_none());
         assert_eq!(body["diagnostics"]["cumulative"]["reading"]["value"], 100.0);
         task.abort();
@@ -1183,7 +1269,7 @@ mod http_tests {
             "positive_output_negative_input"
         );
         assert_eq!(data["household"]["status"], "mapping_unverified");
-        assert_eq!(data["solar_total_w"], 0.0);
+        assert!(data["solar_total_w"].is_null());
         task.abort();
     }
 
@@ -1272,7 +1358,7 @@ mod http_tests {
             .sources
             .insert("household", "sensor.fixture_unavailable".into());
         let data = energy(State(state)).await.0;
-        assert_eq!(data["household"]["status"], "upstream_error");
+        assert_eq!(data["household"]["status"], "ha_http_error");
         assert_eq!(data["household_ac_balance"]["reading"]["value"], 192.0);
         task.abort();
     }
@@ -1635,7 +1721,8 @@ mod battery_activity_http_tests {
                 0 => assert_eq!(body["charge_power_w"], 500.0),
                 1 => assert_eq!(body["discharge_power_w"], 500.0),
                 _ => {
-                    assert!(body["charge_power_w"].is_null() && body["discharge_power_w"].is_null())
+                    assert_eq!(body["charge_power_w"], 0.0);
+                    assert_eq!(body["discharge_power_w"], 0.0);
                 }
             }
         }
@@ -1767,13 +1854,18 @@ mod fit_activity_tests {
                 .count(),
             1
         );
-        // An old AC report must not silently become a simultaneous AC-balance input.
-        assert!(p["household_ac_balance"]["reading"].is_null());
+        // An old AC report may contribute only as explicitly estimated balance.
+        assert_eq!(p["household_ac_balance"]["status"], "derived_unchanged");
+        assert_eq!(p["household_ac_balance"]["includes_unchanged_states"], true);
+        assert_eq!(
+            p["household_ac_balance"]["sources"]["fit_pv"]["reading"]["observed_at"],
+            *observed
+        );
         upstream.abort();
         server.abort();
     }
     #[tokio::test]
-    async fn stale_bad_or_future_fit_activity_keeps_the_explicit_zero_fallback() {
+    async fn stale_bad_or_future_fit_activity_retains_unchanged_state() {
         for (value, unit, offset) in [
             ("227", "V", 301),
             ("227", "V", -31),
@@ -1788,10 +1880,10 @@ mod fit_activity_tests {
             f.activity_offset = offset;
             let (state, _, task) = fixture(f).await;
             let p = energy(State(state)).await.0;
-            assert_eq!(p["fit_pv"]["status"], "assumed_zero");
-            assert_eq!(p["fit_pv"]["source_status"], "stale");
-            assert_eq!(p["fit_pv"]["reading"]["value"], 0.0);
-            assert_eq!(p["solar_total_w"], 38.0);
+            assert_eq!(p["fit_pv"]["status"], "unchanged");
+            assert_eq!(p["fit_pv"]["reading"]["value"], 20.0);
+            assert_eq!(p["solar_total_w"], 58.0);
+            assert_eq!(p["solar_total_status"], "estimated_with_older_reports");
             task.abort();
         }
     }
@@ -1820,7 +1912,14 @@ mod fit_activity_tests {
             );
             assert_eq!(
                 p["fit_pv"]["status"],
-                if offset == 0 { "valid" } else { "assumed_zero" }
+                match (value, unit, offset) {
+                    ("unavailable", _, _) => "unavailable_state",
+                    ("NaN", _, _) => "invalid_state",
+                    ("-1", _, _) => "invalid_value",
+                    (_, "kWh", _) => "invalid_unit",
+                    (_, _, -31) => "future_timestamp",
+                    _ => "valid",
+                }
             );
             task.abort();
         }
@@ -1838,7 +1937,7 @@ mod fit_activity_tests {
                 state.collection.pv_confirmed = false;
             }
             let p = energy(State(state)).await.0;
-            assert_eq!(p["fit_pv"]["status"], "assumed_zero");
+            assert_eq!(p["fit_pv"]["status"], "unchanged");
             assert!(
                 !requests
                     .lock()
@@ -1850,14 +1949,14 @@ mod fit_activity_tests {
         }
     }
     #[tokio::test]
-    async fn fit_activity_skew_still_prevents_an_unaligned_solar_total() {
+    async fn fit_activity_age_is_separate_from_retrieval_alignment() {
         let mut f = normal();
         f.activity_offset = 180;
         let (state, _, task) = fixture(f).await;
         let p = energy(State(state)).await.0;
         assert_eq!(p["fit_pv"]["reading"]["value"], 20.0);
-        assert_eq!(p["solar_total_w"], 0.0);
-        assert_eq!(p["solar_total_status"], "unavailable_total_assumed_zero");
+        assert_eq!(p["solar_total_w"], 58.0);
+        assert_eq!(p["solar_total_status"], "estimated_with_older_reports");
         task.abort();
     }
 }
@@ -1884,12 +1983,9 @@ mod fit_normalization_tests {
             assert_eq!(p["fit_pv"]["reading"]["value"], expected);
             assert_eq!(p["fit_pv"]["reading"]["unit"], "W");
             assert_eq!(p["fit_pv"]["status"], "older_report_accepted_via_group");
-            assert_eq!(p["solar_assumed_zero_inputs"], 2);
-            assert_eq!(p["solar_total_w"], expected);
-            assert_eq!(
-                p["solar_total_status"],
-                "estimated_with_assumed_zero_and_older_reports"
-            );
+            assert_eq!(p["solar_assumed_zero_inputs"], 0);
+            assert!(p["solar_total_w"].is_null());
+            assert_eq!(p["solar_total_status"], "incomplete_sources");
             task.abort();
         }
     }

@@ -3,9 +3,7 @@ use chrono::{DateTime, Datelike, Utc};
 use serde_json::{Value, json};
 
 use super::AppState;
-use crate::home_assistant::{EntityState, diagnostic_status, validate};
-
-const MAX_AGE_SECONDS: i64 = 300;
+use crate::home_assistant::{EntityState, diagnostic_status, validate_with_age};
 
 #[derive(Clone, Copy)]
 enum Period {
@@ -30,7 +28,7 @@ impl Period {
 
 fn export_reading(entity: &EntityState, period: Period, now: DateTime<Utc>) -> Value {
     let observed_at = entity.last_reported.unwrap_or(entity.last_updated);
-    let (status, value) = match validate(entity, now, MAX_AGE_SECONDS) {
+    let (status, value) = match validate_with_age(entity, now, None) {
         Err(error) => (diagnostic_status(error.as_ref()), None),
         Ok(_) if !period.contains(observed_at, now) => ("stale", None),
         Ok(reading) if reading.value < 0.0 => ("invalid_state", None),
@@ -41,7 +39,8 @@ fn export_reading(entity: &EntityState, period: Period, now: DateTime<Utc>) -> V
         },
     };
     json!({
-        "status": status,
+        "status": status,"retrieval_status":"retrieved","fetched_at":now,
+        "state_quality":if crate::home_assistant::report_is_recent(observed_at, now) {"recent_report"} else {"unchanged"},
         "reading": {
             "value": value,
             "unit": "kWh",
@@ -69,7 +68,9 @@ pub(super) async fn get(State(state): State<AppState>) -> Json<Value> {
         |id, period, result: Result<EntityState, Box<dyn std::error::Error + Send + Sync>>| {
             let mut value = match result {
                 Ok(entity) => export_reading(&entity, period, now),
-                Err(error) => json!({"status": diagnostic_status(error.as_ref())}),
+                Err(error) => {
+                    json!({"status": diagnostic_status(error.as_ref()),"retrieval_status":"failed"})
+                }
             };
             value["entity_id"] = json!(id);
             value
@@ -103,10 +104,16 @@ mod tests {
         assert_eq!(valid["reading"]["value"], 0.0);
         assert_eq!(valid["reading"]["observed_at"], json!(now));
 
+        let old = export_reading(
+            &entity("12", "kWh", now - chrono::Duration::hours(3)),
+            Period::Day,
+            now,
+        );
+        assert_eq!(old["state_quality"], "unchanged");
+        assert_eq!(old["reading"]["value"], 12.0);
         for (state, unit, offset, status) in [
-            ("12", "kWh", -301, "stale"),
             ("12", "kWh", 31, "future_timestamp"),
-            ("unavailable", "kWh", 0, "invalid_state"),
+            ("unavailable", "kWh", 0, "unavailable_state"),
             ("-1", "kWh", 0, "invalid_state"),
             ("NaN", "kWh", 0, "invalid_state"),
             ("12", "kW", 0, "invalid_unit"),

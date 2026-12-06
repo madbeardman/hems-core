@@ -1,13 +1,16 @@
+mod accounting;
 mod api;
 mod config;
 mod costs;
 mod demand_accuracy;
+mod demand_today;
 mod export_calibration;
 mod frontend;
 mod history;
 mod home_assistant;
 mod modelling;
 mod planner;
+mod power_history;
 mod weather;
 
 use axum::Router;
@@ -39,26 +42,28 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let demand_model = planner::DemandModel::from_env()?;
     let history =
         history::History::open(history::HistoryConfig::from_env().map_err(|e| e.to_string())?)
-            .map_err(|_| "Unable to open/migrate history database")?;
+            .map_err(|error| format!("Unable to open/migrate history database: {error}"))?;
     let calibration_mode = export_calibration::Mode::from_env()?;
     let calibration_state = state.clone();
     let costs = costs::CostsState::from_env(state.ha.clone())?;
     let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
     let cost_collector = costs::start(costs.clone(), history.clone(), stop_rx.clone());
+    let modelling_settings = modelling::Settings::from_env().map_err(|error| error.to_string())?;
+    let accounting_settings = state
+        .collection
+        .accounting_settings(modelling_settings.hybrid_dc_to_ac());
     let collector = history::start(
         history.clone(),
         state.clone(),
         demand_model,
+        accounting_settings,
         weather_collector,
         stop_rx.clone(),
     );
     let app = Router::new()
         .nest(
             "/api/modelling",
-            modelling::router(
-                history.clone(),
-                modelling::Settings::from_env().map_err(|e| e.to_string())?,
-            ),
+            modelling::router(history.clone(), modelling_settings),
         )
         .nest(
             "/api/planner",
@@ -68,6 +73,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             "/api/demand-accuracy",
             demand_accuracy::router(history.clone()),
         )
+        .nest("/api/demand-today", demand_today::router(history.clone()))
+        .nest("/api/accounting", accounting::router(history.clone()))
         .nest("/api/history", history::router(history))
         .merge(frontend::router())
         .nest("/api", api::router(state).merge(costs::router(costs)));

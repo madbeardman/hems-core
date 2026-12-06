@@ -47,3 +47,14 @@ test('date selectors do not relabel yesterday or today as tomorrow across midnig
   const missingStamp={status:'valid',reading:{value:42}};
   assert.equal(reading(missingStamp,now).value,null);
 });
+
+test('retrieved unchanged zero and nonzero keep their original report and expire on failed retrieval', () => {
+  const now = Date.parse('2026-12-05T12:00:00Z');
+  const source = { status: 'unchanged', retrieval_status: 'retrieved', fetched_at: new Date(now).toISOString(),
+    reading: { value: 0, observed_at: '2026-12-05T00:00:00Z' } };
+  assert.equal(reading(source, now).value, 0);
+  assert.equal(reading({...source, reading: {...source.reading, value: 123}}, now).value, 123);
+  assert.equal(reading({...source, retrieval_status: 'failed'}, now).value, null);
+  assert.equal(reading(source, now + 301000).value, null);
+  assert.equal(reading({...source, status: 'unknown_state', reading: null}, now).value, null);
+});

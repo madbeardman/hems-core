@@ -1,11 +1,11 @@
-import { finite, power, reading, humanStatus, intervals, currentRate, forecast, forecastTotal, batteryView, londonTime, dayRates, historySegments, costReading, todayCostTotal, solarEstimate, socReport, gridExportView, plannerUsage, plannerUsageBands, plannerDemandLabel } from './model.mjs';
+import { finite, power, reading, humanStatus, intervals, currentRate, forecast, forecastTotal, batteryView, londonTime, dayRates, historySegments, costReading, todayCostTotal, solarEstimate, socReport, gridExportView, plannerUsage, plannerUsageBands, plannerDemandLabel, savingsDisplay } from './model.mjs';
 import { make, renderModelling } from './modelling.mjs';
 const $ = id => document.getElementById(id);
 const put = (id, value) => { const node = $(id); if (node && node.textContent !== String(value)) node.textContent = value; };
 const SVG = 'http://www.w3.org/2000/svg';
 const svgNode = (tag, attrs = {}) => { const el = document.createElementNS(SVG, tag); for (const [key, value] of Object.entries(attrs)) el.setAttribute(key, value); return el; };
 const state = { records: {}, day: 'today', auto: true, busy: false, lastLive: null };
-const resources = { costs: 60000, 'grid-export': 60000, energy: 15000, battery: 15000, prices: 300000, forecasts: 300000, health: 60000, version: Infinity };
+const resources = { 'demand-today': 60000, costs: 60000, 'grid-export': 60000, energy: 15000, battery: 15000, prices: 300000, forecasts: 300000, health: 60000, version: Infinity };
 const data = key => state.records[key]?.error ? null : state.records[key]?.data;
 function pref(key, fallback) { try { return localStorage.getItem(`hems-${key}`) ?? fallback; } catch { return fallback; } }
 function save(key, value) { try { localStorage.setItem(`hems-${key}`, value); } catch { /* Display remains usable without storage. */ } }
@@ -13,7 +13,7 @@ function batteryRender(now) {
   const b = batteryView(data('battery'), now);
   put('battery-soc', b ? `${Math.round(b.soc)}%` : '—'); put('battery-state', b?.state ?? 'Unavailable');
   put('charge', power(b?.charge)); put('discharge', power(b?.discharge));
-  put('battery-quality', b ? `Solis inverter SOC · ${socReport(b.socAt, now)}` : 'Battery SOC unavailable.');
+  put('battery-quality', b ? `Solis inverter SOC · ${socReport(b.socAt, now)}${b.heldPower ? " · Includes unchanged power states" : ""}` : 'Battery SOC unavailable.');
   put('battery-freshness', b ? b.lastKnown ? 'Last-known SOC' : b.future ? 'HA clock ahead' : 'Recent HA report' : 'Unavailable');
   const fill = $('battery-fill'); const height = b ? b.soc * .9 : 0;
   fill.setAttribute('height', height); fill.setAttribute('y', 101 - height);
@@ -30,8 +30,8 @@ function energyRender(now) {
   put('solar', power(total)); put('flow-solar', power(total));
   const assumed = Number(e?.solar_assumed_zero_inputs ?? 0);
   const olderSolar = Number(e?.solar_older_report_inputs ?? 0);
-  const fitNote = olderSolar ? ' FIT AC has an older report; recent activity is confirmed from the FIT inverter.' : '';
-  put('solar-quality', (!e || !current ? 'Solar data unavailable.' : assumed ? `${assumed} solar ${assumed === 1 ? 'input' : 'inputs'} unavailable · treated as zero by policy.` : ['valid_estimate', 'estimated_with_older_reports'].includes(e.solar_total_status) ? 'Estimate · FIT AC plus hybrid DC inputs.' : 'Zero fallback · total is not verified.') + (current ? fitNote : ''));
+  const fitNote = (Number(e?.solar_unchanged_inputs ?? e?.solar_unchanged_zero_inputs ?? 0) ? " Includes unchanged state estimates." : "") + (olderSolar ? " Recent FIT inverter activity corroborates an older AC report." : "");
+  put('solar-quality', (!e || !current ? 'Solar data unavailable.' : assumed ? `${assumed} solar ${assumed === 1 ? 'input' : 'inputs'} unavailable · nighttime FIT assumption.` : ['valid_estimate', 'estimated_with_older_reports'].includes(e.solar_total_status) ? 'Estimate · FIT AC plus hybrid DC inputs.' : 'Total is not verified.') + (current ? fitNote : ''));
   const home = reading(e?.household, now); const net = reading(e?.grid_net, now);
   put('reported-load', e?.household?.entity_id ? power(home.value) : 'Not configured');
   put('home-quality', home.note); put('flow-home', power(home.value));
@@ -130,8 +130,60 @@ function diagnosticsRender(now) {
     const row = make('tr'); row.append(make('th', label), make('td', displayQuality ?? quality), make('td', londonTime(source?.reading?.observed_at ?? source?.reading?.observed_from))); row.firstChild.scope = 'row'; host.append(row);
   }
 }
+const plannerDayTypes = {
+  wfh: { label: 'WFH', icon: 'home' },
+  in_office: { label: 'In Office', icon: 'briefcase' },
+  non_working_day: { label: 'Non-working day', short: 'Day Off', icon: 'coffee' },
+  away_for_the_day: { label: 'Away for the day', short: 'Away', icon: 'away' },
+  on_holiday: { label: 'On holiday', short: 'Holiday', icon: 'holiday' },
+};
+
+const demandTodayDay = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/London' });
+const demandTodayLabel = new Intl.DateTimeFormat('en-GB', { timeZone: 'UTC', weekday: 'long', day: 'numeric', month: 'short' });
+
+function renderDemandToday(now) {
+  const payload = data('demand-today');
+  const today = payload?.date === demandTodayDay.format(now) ? payload : null;
+  const type = plannerDayTypes[today?.day_type];
+  put('demand-today-plan', today
+    ? `${demandTodayLabel.format(new Date(today.date))} · ${type?.short ?? type?.label ?? 'Day type unset'}`
+    : 'Today’s plan unavailable');
+  put('demand-today-rating', Number.isInteger(today?.usage_rating) ? `${today.usage_rating}/10` : '—');
+  put('demand-today-predicted', plannerDemandLabel(today?.predicted_kwh) || '—');
+  put('demand-today-consumed', plannerDemandLabel(today?.consumed_kwh) || '—');
+  const percent = today?.percent_consumed;
+  const bar = $('demand-today-bar');
+  const value = finite(percent) ? Math.max(0, Math.min(100, percent)) : 0;
+  if (bar.hidden !== !finite(percent)) bar.hidden = !finite(percent);
+  if (bar.value !== value) bar.value = value;
+  const percentageText = finite(percent) ? `${percent.toFixed(1)}%` : '—';
+  if (bar.getAttribute('aria-valuetext') !== percentageText) bar.setAttribute('aria-valuetext', percentageText);
+  put('demand-today-percent', percentageText);
+
+  const measurement = Date.parse(today?.latest_valid_measurement_at);
+  const sample = Date.parse(today?.latest_valid_sample_at);
+  const stale = today?.status === 'stale' || (!['unchanged_zero_estimate','unchanged_state_estimate'].includes(today?.latest_measurement_confidence) && Number.isFinite(measurement) && now - measurement > 300000)
+    || (Number.isFinite(sample) && now - sample > 300000);
+  const incomplete = today?.status === 'incomplete' || today?.partial_first_day || stale;
+  let difference = 'Comparison unavailable';
+  if (!finite(today?.predicted_kwh)) difference = 'No frozen demand prediction for today.';
+  else if (!finite(today?.consumed_kwh)) difference = 'Waiting for measured consumption…';
+  else if (today.above_prediction_kwh > 0) difference = `${plannerDemandLabel(today.above_prediction_kwh)} above the prediction`;
+  else if (finite(today.remaining_kwh)) difference = `${plannerDemandLabel(today.remaining_kwh)} of predicted demand remaining`;
+  if (incomplete && finite(today?.consumed_kwh) && finite(today?.predicted_kwh)) difference += ' · recorded intervals only';
+  put('demand-today-remaining', difference);
+
+  const coverage = finite(today?.coverage_percent) ? ` · ${today.coverage_percent.toFixed(1)}% coverage to report time` : '';
+  const status = !finite(today?.consumed_kwh) ? 'Consumption unavailable'
+    : stale ? 'Latest reading stale or invalid'
+    : incomplete ? 'Incomplete coverage' : 'Covered through latest sample';
+  put('demand-today-status', status + coverage + (['unchanged_zero_estimate','unchanged_state_estimate'].includes(today?.latest_measurement_confidence) ? ' · Unchanged state estimate' : '') + (today?.partial_first_day ? ' · Recording started partway through today' : ''));
+  put('demand-today-measurement', Number.isFinite(measurement)
+    ? `Latest valid measurement ${londonTime(today.latest_valid_measurement_at)}` : 'Latest valid measurement —');
+}
+
 function render() {
-  const now = Date.now(); batteryRender(now); energyRender(now); gridExportRender(now); pricesRender(now); forecastsRender(now); diagnosticsRender(now); costsRender(now);
+  const now = Date.now(); batteryRender(now); energyRender(now); gridExportRender(now); pricesRender(now); forecastsRender(now); diagnosticsRender(now); costsRender(now); renderDemandToday(now);
   const health = data('health'); const healthAge = now - (state.records.health?.lastSuccess ?? 0);
   const online = health?.status === 'healthy' && healthAge <= 120000;
   put('health', online ? 'HEMS Online' : 'Connection unavailable'); put('sidebar-status', online ? 'Service online' : 'Service unavailable');
@@ -254,6 +306,7 @@ function costsRender(now) {
     reports.append(row);
   }
   put('costs-quality', payload ? 'Totals include standing charges already. Both fuels must report today before a combined total is shown. Reports can be delayed or revised; this is not a final bill.' : 'Cost readings unavailable. Check the local Octopus sensor mappings.');
+  if (!$('savings-result').hidden) renderSavingsStanding(now);
 }
 
 async function loadModelling() {
@@ -272,13 +325,6 @@ async function loadModelling() {
 }
 $('modelling-load').addEventListener('click', loadModelling);
 
-const plannerDayTypes = {
-  wfh: { label: 'WFH', icon: 'home' },
-  in_office: { label: 'In Office', icon: 'briefcase' },
-  non_working_day: { label: 'Non-working day', short: 'Day Off', icon: 'coffee' },
-  away_for_the_day: { label: 'Away for the day', short: 'Away', icon: 'away' },
-  on_holiday: { label: 'On holiday', short: 'Holiday', icon: 'holiday' },
-};
 const plannerWeekday = new Intl.DateTimeFormat('en-GB', { weekday: 'short', timeZone: 'UTC' });
 const plannerDate = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', timeZone: 'UTC' });
 const plannerFullDate = new Intl.DateTimeFormat('en-GB', {
@@ -767,6 +813,9 @@ function showDemandAccuracy({ summary, days }) {
     const coverage = day.actual_status === 'incomplete' && day.covered_seconds !== null
       ? ` · ${Math.floor(100 * day.covered_seconds / day.day_seconds)}% coverage`
       : '';
+    const recorded = !finite(day.actual_demand_kwh) && finite(day.recorded_kwh)
+      ? ` · ${plannerDemandLabel(day.recorded_kwh)} recorded only` : '';
+    const firstDay = day.partial_first_day ? ' · First recording day (partial)' : '';
     for (const value of [
       type?.label ?? '—',
       Number.isInteger(day.usage_rating) ? `${day.usage_rating}/10` : '—',
@@ -774,7 +823,7 @@ function showDemandAccuracy({ summary, days }) {
       displayNumber(day.actual_demand_kwh),
       displayNumber(day.difference_kwh, true),
       displayNumber(day.percentage_error, true),
-      `${status}${coverage}${day.forecast ? '' : ' · No forecast'}`,
+      `${status}${coverage}${recorded}${firstDay}${day.forecast ? '' : ' · No forecast'}`,
     ]) row.append(make('td', value));
     return row;
   });
@@ -807,3 +856,69 @@ async function loadDemandAccuracy() {
 demandAccuracyPeriod.addEventListener('change', loadDemandAccuracy);
 $('demand-accuracy-refresh').addEventListener('click', loadDemandAccuracy);
 loadDemandAccuracy();
+
+// Read persisted accounting only on navigation/explicit refresh. No interval polling.
+let savingsOffset = 0;
+let savingsController = null;
+let savingsLoaded = false;
+const savingsDate = (epoch, withTime = false) => finite(epoch) ? new Intl.DateTimeFormat('en-GB', {
+  timeZone:'Europe/London', dateStyle:'medium', ...(withTime ? {timeStyle:'short'} : {})
+}).format(epoch*1000) : '—';
+const savingsDuration = seconds => finite(seconds) ? `${(seconds/3600).toFixed(1)} h` : '—';
+function showSavings(report) {
+  const view = savingsDisplay(report);
+  if (!view) throw new Error('Invalid report');
+  const { coverage:c, financial:f } = report;
+  const firstDate=savingsDate(report.calendar_start_at), lastDate=savingsDate(report.calendar_end_at-1);
+  put('savings-range', `${firstDate===lastDate ? firstDate : firstDate+' – '+lastDate} · Europe/London`);
+  const reportStatus=report.status === 'empty' ? 'No finalized accounting records in this period.' : report.status === 'complete' ? 'Full comparable coverage for the selected period.' : 'Partial coverage · only recorded comparable periods are counted.';
+  const mixedMethods=Array.isArray(report.methodology_versions) && report.methodology_versions.length>1;
+  put('savings-status',reportStatus+(mixedMethods ? ' · Mixed accounting methodology versions (different telemetry coverage policies).' : ''));
+  for (const key of ['actual','counter','delta','percent','standalone']) put('savings-'+key,view[key]);
+  put('savings-delta-label',view.label); put('savings-delta-note',view.note); $('savings-delta').dataset.direction=view.direction;
+  const percent = c.comparison_percent;
+  $('savings-coverage').hidden = !finite(percent);
+  $('savings-coverage').value = finite(percent) ? Math.min(100,Math.max(0,percent)) : 0;
+  put('savings-coverage-label',finite(percent) ? `${percent.toFixed(1)}% matched financial coverage since collection began within this period` : 'No eligible elapsed time');
+  put('savings-quality', `Accounting started ${savingsDate(report.recording_started_at,true)}. Recorded through ${savingsDate(report.accounted_through_at,true)}. ${c.finalized_intervals} finalized intervals; ${c.complete_intervals} complete, ${c.partial_intervals} incomplete. Before collection: ${savingsDuration(c.before_collection_seconds)}; pending/missing completed intervals: ${savingsDuration(c.pending_or_missing_completed_seconds)}; current partial half-hour: ${savingsDuration(c.current_partial_seconds)}; missing tariff: ${savingsDuration(c.missing_tariff_seconds)}; missing comparable energy: ${savingsDuration(c.missing_comparable_energy_seconds)}; matched unchanged estimates: ${savingsDuration(c.unchanged_estimate_seconds)} (non-zero: ${savingsDuration(c.unchanged_nonzero_estimate_seconds)}); matched nighttime FIT estimates: ${savingsDuration(c.nighttime_fit_estimate_seconds)} (may overlap). Standalone priced grid coverage: ${savingsDuration(c.actual_expenditure_seconds)}.`);
+  const labels = { household:'Household consumption',grid_import:'Grid import',grid_export:'Grid export (metered energy)',fit_ac:'FIT solar (AC)',hybrid_solar_dc:'Hybrid solar (DC)',total_solar_mixed_ac_dc:'Total solar (mixed AC/DC)',estimated_solar_ac_equivalent:'Estimated solar AC equivalent',battery_charge_reported:'Battery charge (inverter-reported)',battery_discharge_reported:'Battery discharge (inverter-reported)',counter:'Estimated grid import without battery' };
+  const rows = Object.entries(labels).map(([key,label]) => {
+    const item = key==='counter' ? report.estimated_no_battery_import : report.energy[key];
+    const tr = make('tr'); const head=make('th',label); head.scope='row'; tr.append(head,make('td',finite(item?.kwh)?`${item.kwh.toFixed(3)} kWh`:'—'));
+    const cov= c.eligible_elapsed_seconds>0 && finite(item?.covered_seconds) ? `${(100*item.covered_seconds/c.eligible_elapsed_seconds).toFixed(1)}%`:'—';
+    tr.append(make('td',cov+(item?.nighttime_fit_estimate_seconds>0?' · nighttime estimate':'')+(item?.unchanged_nonzero_estimate_seconds>0?' · unchanged non-zero estimate':item?.unchanged_estimate_seconds>0?' · unchanged estimate':''))); return tr;
+  }); $('savings-energy').replaceChildren(...rows);
+  const soc = item => finite(item?.percent) ? `${item.percent.toFixed(0)}% · ${savingsDate(item.observed_at,true)}${item.unchanged?' · last known':''}` : 'Unavailable';
+  put('savings-opening',soc(report.opening_soc)); put('savings-closing',soc(report.closing_soc));
+  renderSavingsStanding(Date.now());
+  put('savings-method', `Accounting versions: ${report.methodology_versions?.join(', ') || 'none'}; grid sources: ${report.grid_sources?.join(', ') || 'unavailable'}. Recorded hybrid DC-to-AC conversion factors: ${report.hybrid_dc_to_ac_factors?.join(', ') || 'unavailable'}. No battery efficiency assumed.`);
+  $('savings-result').hidden=false;
+}
+function renderSavingsStanding(now) {
+  const standing=costReading(data('costs'),'electricity_standing_charge',now);
+  put('savings-standing',standing ? `Current reported electricity standing charge: ${new Intl.NumberFormat('en-GB',{style:'currency',currency:'GBP'}).format(standing.value)}/day (not a period total). Excluded from savings.` : 'Standing charges excluded. Period totals are unavailable here.');
+}
+async function loadSavings() {
+  savingsController?.abort(); const controller=new AbortController(); savingsController=controller;
+  const period=$('savings-period').value;
+  $('savings-prev').disabled=period==='all' || savingsOffset>=100;
+  $('savings-next').disabled=savingsOffset===0;
+  $('savings-result').hidden=true; put('savings-status','Reading saved half-hour records…');
+  $('savings-load').setAttribute('aria-busy','true');
+  const timeout=setTimeout(()=>controller.abort(),45000);
+  try {
+    const response=await fetch(`/api/accounting/report?period=${period}&offset=${savingsOffset}`,{signal:controller.signal,cache:'no-store'});
+    if (!response.ok) throw new Error('Report unavailable');
+    const report=await response.json();
+    if (savingsController!==controller) return;
+    showSavings(report); savingsLoaded=true;
+  } catch {
+    if(savingsController===controller) { $('savings-result').hidden=true; put('savings-status','Savings report unavailable. Try Load / refresh report again.'); }
+  } finally { clearTimeout(timeout); if(savingsController===controller) { savingsController=null; $('savings-load').setAttribute('aria-busy','false'); } }
+}
+$('savings-load').addEventListener('click',loadSavings);
+$('savings-period').addEventListener('change',()=>{savingsOffset=0;loadSavings();});
+$('savings-prev').addEventListener('click',()=>{if(savingsOffset<100){savingsOffset++;loadSavings();}});
+$('savings-next').addEventListener('click',()=>{if(savingsOffset>0){savingsOffset--;loadSavings();}});
+document.querySelector('nav a[href="#battery-savings"]').addEventListener('click',()=>{if(!savingsLoaded && !savingsController)loadSavings();});
+if(location.hash==='#battery-savings') loadSavings();

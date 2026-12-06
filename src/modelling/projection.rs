@@ -17,7 +17,7 @@ const SOLAR_DAYS: i64 = 7;
 pub(super) struct Settings {
     #[serde(skip)]
     pub(super) site: Option<(f64, f64)>,
-    hybrid_dc_to_ac: f64,
+    pub(super) hybrid_dc_to_ac: f64,
     pv_dc_to_stored: f64,
     fit_ac_to_stored: f64,
     stored_to_ac: f64,

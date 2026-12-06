@@ -30,6 +30,9 @@ fn n(k: &str, d: f64, min: f64, max: f64) -> Result<f64, Error> {
     Ok(v)
 }
 impl Settings {
+    pub(crate) fn hybrid_dc_to_ac(&self) -> f64 {
+        self.projection.hybrid_dc_to_ac
+    }
     pub fn from_env() -> Result<Self, Error> {
         let nominal = n("HEMS_MODEL_NOMINAL_KWH", 10.24, 0.1, 1000.)?;
         let wfh = std::env::var("HEMS_MODEL_WFH_DAYS")
@@ -335,6 +338,22 @@ fn solar_energy(readings: &[&Sample], windows: &[std::ops::Range<i64>]) -> (f64,
         }
     }
     (energy, covered)
+}
+
+/// The already-configured location is used only for the explicit FIT night estimate.
+pub(crate) fn telemetry_night(now: DateTime<Utc>) -> bool {
+    static SITE: std::sync::OnceLock<Option<(f64, f64)>> = std::sync::OnceLock::new();
+    let site = *SITE.get_or_init(|| {
+        let pair = |latitude: &str, longitude: &str| {
+            let lat = std::env::var(latitude).ok()?.parse::<f64>().ok()?;
+            let lon = std::env::var(longitude).ok()?.parse::<f64>().ok()?;
+            ((-90.0..=90.0).contains(&lat) && (-180.0..=180.0).contains(&lon)).then_some((lat, lon))
+        };
+        pair("HEMS_PROJECTION_LATITUDE", "HEMS_PROJECTION_LONGITUDE")
+            .or_else(|| pair("HEMS_WEATHER_LATITUDE", "HEMS_WEATHER_LONGITUDE"))
+    });
+    site.is_some()
+        && daylight::relevant_windows(now.timestamp() - 60..now.timestamp() + 60, site).is_empty()
 }
 
 pub(crate) const MAX_POWER_GAP_SECONDS: i64 = 120;

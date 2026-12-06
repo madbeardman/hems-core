@@ -19,6 +19,7 @@ type Error = Box<dyn std::error::Error + Send + Sync>;
 pub struct History {
     db: Arc<Mutex<Connection>>,
     slots: Arc<tokio::sync::Semaphore>,
+    report_slot: Arc<tokio::sync::Semaphore>,
     pub config: HistoryConfig,
 }
 #[derive(Clone)]
@@ -60,6 +61,7 @@ impl History {
         Ok(Self {
             db: Arc::new(Mutex::new(db)),
             slots: Arc::new(tokio::sync::Semaphore::new(4)),
+            report_slot: Arc::new(tokio::sync::Semaphore::new(1)),
             config,
         })
     }
@@ -80,6 +82,37 @@ impl History {
         })
         .await?
     }
+    /// A single on-demand report reader may stream finalized records without
+    /// holding the collector's connection mutex. WAL permits concurrent writes.
+    pub(crate) async fn run_report<T: Send + 'static>(
+        &self,
+        f: impl FnOnce(&Connection) -> Result<T, Error> + Send + 'static,
+    ) -> Result<T, Error> {
+        let permit = self
+            .report_slot
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| "report busy")?;
+        if self.config.path == ":memory:" {
+            return self
+                .run(move |db| {
+                    let _permit = permit;
+                    f(db)
+                })
+                .await;
+        }
+        let path = self.config.path.clone();
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+            db.busy_timeout(Duration::from_secs(2))?;
+            // A stable read snapshot of the tracking boundary and finalized rows.
+            db.execute_batch("BEGIN")?;
+            f(&db)
+        })
+        .await?
+    }
+
     pub async fn record(
         &self,
         kind: &'static str,
@@ -108,7 +141,7 @@ pub(crate) const MODELLING_SAMPLE_FILTER: &str = "
 
 fn migrate(db: &mut Connection) -> Result<(), Error> {
     let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-    if version > 5 {
+    if version > 7 {
         return Err("History database is newer than this binary".into());
     }
     if version == 0 {
@@ -199,6 +232,58 @@ fn migrate(db: &mut Connection) -> Result<(), Error> {
         )?;
         tx.commit()?;
     }
+    if version < 6 {
+        let tx = db.transaction()?;
+        tx.execute_batch(
+            "ALTER TABLE household_actuals ADD COLUMN recorded_kwh REAL;
+             CREATE TABLE household_tracking (
+                 id INTEGER PRIMARY KEY CHECK(id=1),
+                 started_at INTEGER NOT NULL
+             );
+             CREATE TABLE household_live (
+                 day TEXT PRIMARY KEY NOT NULL,
+                 energy_kwh REAL NOT NULL,
+                 covered_seconds INTEGER NOT NULL,
+                 cursor_at INTEGER NOT NULL,
+                 latest_sample_at INTEGER,
+                 latest_measurement_at INTEGER,
+                 latest_valid INTEGER NOT NULL
+             );
+             PRAGMA user_version=6;",
+        )?;
+        tx.execute(
+            "INSERT INTO household_tracking VALUES (1, ?1)",
+            [Utc::now().timestamp()],
+        )?;
+        tx.commit()?;
+    }
+    if version < 7 {
+        let tx = db.transaction()?;
+        tx.execute_batch(
+            "CREATE TABLE accounting_tracking (
+                 id INTEGER PRIMARY KEY CHECK(id=1),
+                 started_at INTEGER NOT NULL,
+                 next_finalize INTEGER NOT NULL
+             );
+             CREATE TABLE accounting_intervals (
+                 start_at INTEGER PRIMARY KEY,
+                 end_at INTEGER NOT NULL,
+                 local_date TEXT NOT NULL,
+                 finalized INTEGER NOT NULL,
+                 calculated_at INTEGER NOT NULL,
+                 methodology_version INTEGER NOT NULL,
+                 payload TEXT NOT NULL
+             );
+             CREATE INDEX accounting_intervals_day ON accounting_intervals(local_date,start_at);
+             PRAGMA user_version=7;",
+        )?;
+        let started = Utc::now().timestamp();
+        tx.execute(
+            "INSERT INTO accounting_tracking VALUES (1, ?1, ?2)",
+            params![started, started.div_euclid(1800) * 1800],
+        )?;
+        tx.commit()?;
+    }
     Ok(())
 }
 fn sample(
@@ -207,7 +292,7 @@ fn sample(
     entry: &Value,
     fetched: DateTime<Utc>,
     interval: i64,
-) -> Result<(), Error> {
+) -> Result<bool, Error> {
     let status = entry["status"].as_str().unwrap_or("unavailable");
     let reading = &entry["reading"];
     let observed = reading["observed_at"]
@@ -225,6 +310,8 @@ fn sample(
             | "assumed_zero"
             | "fresh"
             | "last_known"
+            | "unchanged"
+            | "derived_unchanged"
             | "older_report_accepted_via_group"
             | "future_within_tolerance"
     ) {
@@ -232,7 +319,7 @@ fn sample(
     } else {
         None
     };
-    db.execute(
+    let inserted = db.execute(
         "INSERT OR IGNORE INTO samples VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
         params![
             fetched.timestamp() / interval * interval,
@@ -248,7 +335,7 @@ fn sample(
             entry.to_string()
         ],
     )?;
-    Ok(())
+    Ok(inserted != 0)
 }
 fn target_day(entry: &Value, fetched: DateTime<Utc>) -> String {
     // HA's today/tomorrow sensor refers to the London date of the source update,
@@ -275,7 +362,13 @@ fn record(
             if let Some(entries) = payload.as_object() {
                 for (metric, entry) in entries {
                     if entry.is_object() && entry.get("status").is_some() {
-                        sample(&tx, metric, entry, fetched, interval)?;
+                        let inserted = sample(&tx, metric, entry, fetched, interval)?;
+                        if kind == "energy" && metric == "household" && inserted {
+                            crate::demand_today::record_sample(
+                                &tx,
+                                fetched.timestamp() / interval * interval,
+                            )?;
+                        }
                     }
                 }
             }
@@ -404,6 +497,7 @@ pub fn start(
     history: History,
     state: crate::api::AppState,
     demand_model: crate::planner::DemandModel,
+    accounting: crate::accounting::Settings,
     mut weather: Option<crate::weather::Collector>,
     mut stop: tokio::sync::watch::Receiver<bool>,
 ) -> tokio::task::JoinHandle<()> {
@@ -442,7 +536,8 @@ pub fn start(
                         eprintln!("History telemetry write failed");
                     }
                 }
-                if schedules.elapsed() >= Duration::from_secs(300) {
+                let schedule_due = schedules.elapsed() >= Duration::from_secs(300);
+                if schedule_due {
                     let (prices, forecasts) = tokio::join!(
                         crate::api::history_prices(state.clone()),
                         crate::api::history_forecasts(state.clone())
@@ -453,9 +548,12 @@ pub fn start(
                         }
                     }
                     schedules = tokio::time::Instant::now();
-                    if history.prune().await.is_err() {
-                        eprintln!("History retention failed");
-                    }
+                }
+                if let Err(error) = crate::accounting::tick(&history, &accounting).await {
+                    eprintln!("Half-hour accounting failed: {error}");
+                }
+                if schedule_due && history.prune().await.is_err() {
+                    eprintln!("History retention failed");
                 }
             };
             let weather_tick = async {
@@ -555,7 +653,12 @@ async fn status(State(h): State<History>) -> ApiResult {
     let result = h.run(move |db| {
         let mut counts = json!({});
         for table in ["samples","snapshots","prices"] { let count: i64 = db.query_row(&format!("SELECT COUNT(*) FROM {table}"),[],|r|r.get(0))?; counts[table] = json!(count); }
-        let latest: Option<String> = db.query_row("SELECT MAX(fetched_at) FROM samples",[],|r|r.get(0))?;
+        // The last recorded collection bucket is indexed by sampled_at. A
+        // global MAX on fetched_at scans the entire payload-heavy samples table.
+        let latest: Option<String> = db.query_row(
+            "SELECT MAX(fetched_at) FROM samples WHERE sampled_at=(SELECT MAX(sampled_at) FROM samples)",
+            [], |r| r.get(0),
+        )?;
         Ok(json!({"schema_version":1,"sample_interval_seconds":interval,"retention_days":days,"counts":counts,"last_sample_fetch":latest}))
     }).await.map_err(unavailable)?;
     Ok(Json(result))
@@ -593,12 +696,12 @@ mod tests {
         assert_eq!(
             db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
                 .unwrap(),
-            5
+            7
         );
         for table in ["samples", "snapshots", "prices", "household_plans"] {
             db.prepare(&format!("SELECT * FROM {table}")).unwrap();
         }
-        db.execute_batch("PRAGMA user_version=6").unwrap();
+        db.execute_batch("PRAGMA user_version=8").unwrap();
         assert!(migrate(&mut db).is_err());
         let mut broken = Connection::open_in_memory().unwrap();
         broken
@@ -614,11 +717,58 @@ mod tests {
         );
     }
     #[test]
+    fn upgrading_v6_keeps_step_five_recording_and_does_not_backfill_accounting() {
+        let mut db = Connection::open_in_memory().unwrap();
+        migrate(&mut db).unwrap();
+        db.execute_batch(
+            "DROP TABLE accounting_intervals; DROP TABLE accounting_tracking;
+             PRAGMA user_version=6;
+             UPDATE household_tracking SET started_at=42;
+             INSERT INTO household_actuals (day,actual_kwh,covered_seconds,reconciled_at)
+             VALUES ('2026-11-12',8.5,86400,100);",
+        )
+        .unwrap();
+        let before = Utc::now().timestamp();
+        migrate(&mut db).unwrap();
+        let (started, next): (i64, i64) = db
+            .query_row(
+                "SELECT started_at,next_finalize FROM accounting_tracking",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert!(started >= before);
+        assert_eq!(next, started.div_euclid(1800) * 1800);
+        assert_eq!(
+            db.query_row("SELECT count(*) FROM accounting_intervals", [], |r| r
+                .get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            db.query_row("SELECT started_at FROM household_tracking", [], |r| r
+                .get::<_, i64>(0))
+                .unwrap(),
+            42
+        );
+        assert_eq!(
+            db.query_row("SELECT actual_kwh FROM household_actuals", [], |r| r
+                .get::<_, f64>(0))
+                .unwrap(),
+            8.5
+        );
+    }
+
+    #[test]
     fn upgrading_v1_preserves_energy_history() {
         let mut db = Connection::open_in_memory().unwrap();
         migrate(&mut db).unwrap();
         db.execute_batch(
-            "DROP TABLE weather_snapshots;
+            "DROP TABLE household_live;
+             DROP TABLE household_tracking;
+             DROP TABLE accounting_tracking;
+             DROP TABLE accounting_intervals;
+             DROP TABLE weather_snapshots;
              DROP TABLE weather_refresh;
              DROP TABLE household_actuals;
              DROP TABLE household_plans;
@@ -639,7 +789,11 @@ mod tests {
         let mut db = Connection::open_in_memory().unwrap();
         migrate(&mut db).unwrap();
         db.execute_batch(
-            "DROP TABLE weather_snapshots;
+            "DROP TABLE household_live;
+             DROP TABLE household_tracking;
+             DROP TABLE accounting_tracking;
+             DROP TABLE accounting_intervals;
+             DROP TABLE weather_snapshots;
              DROP TABLE weather_refresh;
              DROP TABLE household_actuals;
              ALTER TABLE household_plans DROP COLUMN forecast_at;
@@ -685,7 +839,11 @@ mod tests {
         let mut db = Connection::open_in_memory().unwrap();
         migrate(&mut db).unwrap();
         db.execute_batch(
-            r#"DROP TABLE weather_snapshots;
+            r#"DROP TABLE household_live;
+             DROP TABLE household_tracking;
+             DROP TABLE accounting_tracking;
+             DROP TABLE accounting_intervals;
+             DROP TABLE weather_snapshots;
              DROP TABLE weather_refresh;
              DROP TABLE household_actuals;
                ALTER TABLE household_plans DROP COLUMN forecast_at;
@@ -933,6 +1091,11 @@ mod tests {
             h.clone(),
             state,
             crate::planner::DemandModel::default(),
+            crate::accounting::Settings {
+                pv_confirmed: false,
+                rate_entities: Default::default(),
+                hybrid_dc_to_ac: 0.96,
+            },
             None,
             rx,
         );

@@ -7,6 +7,22 @@ use std::time::Duration;
 
 type ReadError = Box<dyn std::error::Error + Send + Sync>;
 
+pub(crate) const RECENT_REPORT_SECONDS: i64 = 300;
+
+pub(crate) fn report_age_seconds(
+    observed: chrono::DateTime<chrono::Utc>,
+    now: chrono::DateTime<chrono::Utc>,
+) -> i64 {
+    now.signed_duration_since(observed).num_seconds()
+}
+
+pub(crate) fn report_is_recent(
+    observed: chrono::DateTime<chrono::Utc>,
+    now: chrono::DateTime<chrono::Utc>,
+) -> bool {
+    (-30..=RECENT_REPORT_SECONDS).contains(&report_age_seconds(observed, now))
+}
+
 #[derive(Debug, Deserialize)]
 pub struct EntityState {
     state: String,
@@ -73,7 +89,11 @@ impl HomeAssistantClient {
                             if now - entity.last_reported.unwrap_or(entity.last_updated)
                                 > chrono::Duration::seconds(300) =>
                         {
-                            "last_known"
+                            if index == 0 {
+                                "last_known"
+                            } else {
+                                "unchanged"
+                            }
                         }
                         Ok(_) => "fresh",
                     };
@@ -82,7 +102,7 @@ impl HomeAssistantClient {
                 Err(error) => (
                     None,
                     serde_json::json!({"entity_id":BATTERY_IDS[index],
-                    "status":diagnostic_status(error.as_ref())}),
+                    "status":diagnostic_status(error.as_ref()),"retrieval_status":"failed"}),
                 ),
             };
             payload[name] = serde_json::json!(value);
@@ -109,7 +129,7 @@ fn battery_value(
     index: usize,
     now: chrono::DateTime<chrono::Utc>,
 ) -> Result<f64, ReadError> {
-    let r = validate_with_age(entity, now, (index != 0).then_some(300))?;
+    let r = validate_with_age(entity, now, None)?;
     let value = match (index, r.unit.as_deref()) {
         (0, Some("%")) if (0.0..=100.0).contains(&r.value) => r.value,
         (0, _) => return Err(InvalidReading::InvalidSoc.into()),
@@ -131,7 +151,8 @@ fn battery_source(
 ) -> serde_json::Value {
     let observed_at = entity.last_reported.unwrap_or(entity.last_updated);
     serde_json::json!({
-        "entity_id":BATTERY_IDS[index],"status":status,
+        "entity_id":BATTERY_IDS[index],"status":status,"retrieval_status":"retrieved",
+        "fetched_at":now,"device_observed_at":null,
         "age_seconds":(now-observed_at).num_milliseconds() as f64 / 1000.0,
         "last_changed":entity.last_changed,"last_updated":entity.last_updated,"last_reported":entity.last_reported,
         "observed_at":observed_at,"observed_at_source":if entity.last_reported.is_some() {"last_reported"} else {"last_updated"},
@@ -152,6 +173,8 @@ enum InvalidReading {
     Stale,
     Future,
     Invalid,
+    Unavailable,
+    Unknown,
     InvalidSoc,
     InvalidUnit,
 }
@@ -164,6 +187,8 @@ impl std::fmt::Display for InvalidReading {
                 Self::Stale => "stale",
                 Self::Future => "future_timestamp",
                 Self::Invalid => "invalid_state",
+                Self::Unavailable => "unavailable_state",
+                Self::Unknown => "unknown_state",
                 Self::InvalidSoc => "invalid_soc",
                 Self::InvalidUnit => "invalid_unit",
             }
@@ -178,6 +203,8 @@ pub fn reading_error_status(
         Some(InvalidReading::Stale) => "stale",
         Some(InvalidReading::Future) => "future_timestamp",
         Some(InvalidReading::Invalid) => "invalid_state",
+        Some(InvalidReading::Unavailable) => "unavailable_state",
+        Some(InvalidReading::Unknown) => "unknown_state",
         Some(InvalidReading::InvalidSoc) => "invalid_soc",
         Some(InvalidReading::InvalidUnit) => "invalid_unit",
         None => "upstream_error",
@@ -215,8 +242,10 @@ pub(crate) fn validate_with_age(
 ) -> Result<Reading, Box<dyn std::error::Error + Send + Sync>> {
     let observed_at = entity.last_reported.unwrap_or(entity.last_updated);
     let age = now.signed_duration_since(observed_at);
-    if max_age.is_some_and(|limit| age > chrono::Duration::seconds(limit)) {
-        return Err(InvalidReading::Stale.into());
+    match entity.state.as_str() {
+        "unavailable" => return Err(InvalidReading::Unavailable.into()),
+        "unknown" => return Err(InvalidReading::Unknown.into()),
+        _ => {}
     }
     if age < -chrono::Duration::seconds(30) {
         return Err(InvalidReading::Future.into());
@@ -227,6 +256,9 @@ pub(crate) fn validate_with_age(
     let value: f64 = entity.state.parse().map_err(|_| InvalidReading::Invalid)?;
     if !value.is_finite() {
         return Err(InvalidReading::Invalid.into());
+    }
+    if max_age.is_some_and(|limit| age > chrono::Duration::seconds(limit)) {
+        return Err(InvalidReading::Stale.into());
     }
     Ok(Reading {
         value,

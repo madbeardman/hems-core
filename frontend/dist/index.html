@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en-GB">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="color-scheme" content="dark"><meta name="theme-color" content="#0b111b"><meta name="description" content="Your home energy, battery, solar forecasts and Agile electricity prices."><title>HEMS-Core · Home energy</title><link rel="stylesheet" href="/assets/styles.css?v=486e21f36b84"><script type="module" src="/assets/app.js?v=486e21f36b84"></script></head>
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="color-scheme" content="dark"><meta name="theme-color" content="#0b111b"><meta name="description" content="Your home energy, battery, solar forecasts and Agile electricity prices."><title>HEMS-Core · Home energy</title><link rel="stylesheet" href="/assets/styles.css?v=13a5218b8731"><script type="module" src="/assets/app.js?v=13a5218b8731"></script></head>
 <body>
 <a class="skip-link" href="#main">Skip to dashboard</a>
 <svg class="sprite" aria-hidden="true" xmlns="http://www.w3.org/2000/svg"><defs>
@@ -22,7 +22,7 @@
 <symbol id="i-bolt" viewBox="0 0 24 24"><path d="m13 2-9 12h7l-1 8 10-12h-7z"/></symbol>
 <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
 </defs></svg>
-<aside class="sidebar" aria-label="Dashboard navigation"><a class="brand" href="#overview">HEMS-Core<span>Home Energy Management</span></a><nav aria-label="Sections"><a class="active" aria-current="location" href="#overview"><svg><use href="#i-home"/></svg>Overview</a><a href="#forecasts"><svg><use href="#i-sun"/></svg>Forecasts</a><a href="#prices"><svg><use href="#i-chart"/></svg>Prices</a><a href="#history"><svg><use href="#i-chart"/></svg>History</a><a href="#modelling">Modelling</a><a href="#diagnostics"><svg><use href="#i-info"/></svg>Diagnostics</a><a href="#settings"><svg><use href="#i-settings"/></svg>Settings</a></nav><div class="sidebar-bottom"><p><span class="dot" id="service-dot"></span><span id="sidebar-status">Connecting</span></p><p id="version">HEMS-Core</p><time id="clock"></time><span class="muted">Europe/London</span></div></aside>
+<aside class="sidebar" aria-label="Dashboard navigation"><a class="brand" href="#overview">HEMS-Core<span>Home Energy Management</span></a><nav aria-label="Sections"><a class="active" aria-current="location" href="#overview"><svg><use href="#i-home"/></svg>Overview</a><a href="#forecasts"><svg><use href="#i-sun"/></svg>Forecasts</a><a href="#prices"><svg><use href="#i-chart"/></svg>Prices</a><a href="#history"><svg><use href="#i-chart"/></svg>History</a><a href="#battery-savings"><svg><use href="#i-chart"/></svg>Battery savings</a><a href="#modelling">Modelling</a><a href="#diagnostics"><svg><use href="#i-info"/></svg>Diagnostics</a><a href="#settings"><svg><use href="#i-settings"/></svg>Settings</a></nav><div class="sidebar-bottom"><p><span class="dot" id="service-dot"></span><span id="sidebar-status">Connecting</span></p><p id="version">HEMS-Core</p><time id="clock"></time><span class="muted">Europe/London</span></div></aside>
 <main id="main"><header class="page-header" id="overview"><div><p class="eyebrow">YOUR HOME, AT A GLANCE</p><h1>Overview</h1><p class="subtitle">Live household energy, solar generation and electricity prices.</p></div><div class="header-actions"><div class="connection" role="status" aria-live="polite"><span class="dot" id="health-dot"></span><div><strong id="health">Connecting…</strong><span id="last-refresh">Waiting for first update</span></div></div><button type="button" id="refresh" aria-busy="false">Refresh</button></div></header>
 <div id="notice" class="notice" role="status" hidden></div>
 <noscript><p class="notice">JavaScript is needed to display live readings. The read-only JSON APIs remain available at /api/energy, /api/battery, /api/prices and /api/forecasts.</p></noscript>
@@ -31,6 +31,26 @@
 <article class="card solar-card"><div class="card-heading"><h2><svg class="yellow"><use href="#i-sun"/></svg>Solar generation</h2></div><p class="big" id="solar">—</p><p class="muted">Estimated total generation</p><dl class="source-list"><div><dd id="fit">—</dd><dt>Original FIT (SW)</dt></div><div><dd id="pv1">—</dd><dt>Hybrid PV input 1</dt></div><div><dd id="pv2">—</dd><dt>Hybrid PV input 2</dt></div></dl><p class="quality" id="solar-quality">Waiting for solar data</p><div class="inset"><p class="small">FIT AC + hybrid DC inputs. Battery output is excluded.</p></div></article>
 <article class="card home-card"><div class="card-heading"><h2><svg><use href="#i-home"/></svg>Household usage</h2></div><p class="big" id="home">—</p><p class="muted">Current demand</p><div class="house-visual" aria-hidden="true"><svg viewBox="0 0 100 60"><path d="m20 29 30-24 30 24M28 25v29h15V37h14v17h15V25"/></svg><span>Whole-home load</span></div><p class="quality" id="home-quality">Waiting for household data</p><div class="inset"><p>Solis-reported<span id="reported-load">—</span></p><p>AC balance estimate<span id="calculated-load">—</span></p></div></article>
 <article class="card grid-card"><div class="card-heading"><h2><svg><use href="#i-grid"/></svg>Grid</h2></div><dl class="split-metrics grid-flow"><div><dd class="blue" id="import">—</dd><dt>Import</dt></div><div><dd class="green" id="export">—</dd><dt>Export</dt></div></dl><div class="grid-state"><span class="grid-arrow" aria-hidden="true" id="grid-arrow">↔</span><strong id="grid-direction">Waiting for grid data</strong></div><p class="quality" id="grid-quality">—</p><div class="inset"><p>Current rate<span id="grid-price">—</span></p><p>Period<span id="grid-period">—</span></p><p>Net grid power<span id="net-grid">—</span></p></div></article>
+</section>
+<section class="card demand-today" id="demand-today" aria-labelledby="demand-today-title">
+  <div class="demand-today-heading">
+    <h2 id="demand-today-title"><svg class="blue" aria-hidden="true"><use href="#i-home"/></svg>Household Demand Today</h2>
+    <p class="small muted" id="demand-today-plan">Waiting for today’s plan…</p>
+  </div>
+  <dl class="demand-today-metrics">
+    <div><dt>Demand rating</dt><dd id="demand-today-rating">—</dd></div>
+    <div><dt>Predicted</dt><dd id="demand-today-predicted">—</dd></div>
+    <div><dt>Consumed so far</dt><dd id="demand-today-consumed">—</dd></div>
+  </dl>
+  <div class="demand-today-progress">
+    <progress id="demand-today-bar" max="100" value="0" aria-label="Percentage of predicted demand consumed" hidden></progress>
+    <strong id="demand-today-percent">—</strong>
+  </div>
+  <p id="demand-today-remaining" class="small">Waiting for measured consumption…</p>
+  <div class="demand-today-meta small muted">
+    <p id="demand-today-status">Data unavailable</p>
+    <p id="demand-today-measurement">Latest valid measurement —</p>
+  </div>
 </section>
 <section class="card planner-card" id="planner" aria-labelledby="planner-title">
   <h2 id="planner-title"><svg class="blue" aria-hidden="true"><use href="#i-home"/></svg>Household planner</h2>
@@ -91,6 +111,33 @@
 <dl class="flow-list"><div><dt>Export this month</dt><dd id="grid-export-monthly">Unavailable</dd></div><div><dt>Export this year</dt><dd id="grid-export-yearly">Unavailable</dd></div></dl>
 </section></div><section class="card"><h2><svg class="cyan"><use href="#i-info"/></svg>Data confidence</h2><p class="quality" id="confidence">Waiting for live readings</p><p class="muted">Assumed zeroes and older reports stay visible. Forecast energy (kWh) is separate from live power (W).</p><a class="text-link" href="#diagnostics">View source freshness →</a></section></div>
 <section class="card" id="history" aria-labelledby="history-title"><h2 id="history-title">Local history</h2><div class="settings-options"><label for="history-metric">Reading <select id="history-metric"><option value="soc_percent">Battery state of charge (%)</option><option value="charge_power_w">Battery charge (W)</option><option value="discharge_power_w">Battery discharge (W)</option><option value="fit_pv">FIT SW solar (W)</option><option value="hybrid_pv_1">Hybrid NW solar (W)</option><option value="hybrid_pv_2">Hybrid W solar (W)</option><option value="household">Household load (W)</option><option value="grid_net">Grid net (W)</option><option value="grid_import">Grid import (W)</option><option value="grid_export">Grid export (W)</option></select></label><button type="button" id="history-load">Load last 24 hours</button></div><div id="history-chart" class="price-chart"></div><p class="quality" id="history-note" role="status">Load saved readings from this device. History does not refresh automatically.</p><details><summary>View latest 120 saved readings</summary><div class="table-scroll"><table><caption>Most recent samples · Europe/London · original source reports and quality</caption><thead><tr><th scope="col">Sample</th><th scope="col">Value</th><th scope="col">Quality</th><th scope="col">Source report</th></tr></thead><tbody id="history-body"></tbody></table></div></details></section>
+<section class="card savings-card" id="battery-savings" aria-labelledby="savings-title">
+  <div class="card-heading"><h2 id="savings-title"><span class="coin" aria-hidden="true">£</span>Battery savings</h2><span class="chip">Estimated import expenditure</span></div>
+  <p class="muted">What would electricity have cost without the battery? Both solar installations remain in the comparison.</p>
+  <div class="savings-controls">
+    <label for="savings-period">Period <select id="savings-period"><option value="today">Today</option><option value="week">This week</option><option value="month">This month</option><option value="year">This year</option><option value="all">All recorded history</option></select></label>
+    <div class="segmented" role="group" aria-label="Reporting period navigation"><button id="savings-prev" type="button">Previous</button><button id="savings-next" type="button" disabled>Next</button></div>
+    <button id="savings-load" type="button">Load / refresh report</button>
+  </div>
+  <p id="savings-range" class="muted">Europe/London · finalized half-hours only</p>
+  <p id="savings-status" class="quality" role="status">Select a period or load saved accounting history.</p>
+  <div id="savings-result" hidden>
+    <div class="savings-figures">
+      <div class="inset"><span>Actual import expenditure</span><strong id="savings-actual">—</strong><small>Matched coverage · sampled estimate</small></div>
+      <div class="inset"><span>Estimated without battery</span><strong id="savings-counter">—</strong><small>Same solar and household demand</small></div>
+      <div class="inset"><span id="savings-delta-label">Estimated avoided cost</span><strong id="savings-delta">—</strong><small id="savings-delta-note">Import cash comparison</small></div>
+      <div class="inset"><span>Percentage reduction</span><strong id="savings-percent">—</strong><small>Only for positive counterfactual cost</small></div>
+    </div>
+    <p class="savings-standalone"><strong>Recorded import expenditure across all available grid coverage:</strong> <span id="savings-standalone">—</span></p>
+    <div class="savings-coverage"><div><strong id="savings-coverage-label">—</strong><progress id="savings-coverage" max="100" value="0" aria-label="Matched financial coverage"></progress></div><p class="small muted" id="savings-quality"></p></div>
+    <div class="savings-detail-grid">
+      <div><h3>Energy recorded</h3><div class="table-scroll" tabindex="0" aria-label="Energy statistics"><table><thead><tr><th scope="col">Measurement</th><th scope="col">Energy</th><th scope="col">Coverage</th></tr></thead><tbody id="savings-energy"></tbody></table></div></div>
+      <div><h3>Battery at reporting boundaries</h3><dl class="flow-list"><div><dt>Opening SOC</dt><dd id="savings-opening">—</dd></div><div><dt>Closing SOC</dt><dd id="savings-closing">—</dd></div></dl><p class="small muted">Stored energy can cross midnight or other reporting boundaries. No monetary inventory valuation or fixed battery efficiency is assumed.</p>
+      <h3>Charges and export</h3><p class="small muted" id="savings-standing">Standing charges excluded. Period totals are unavailable here.</p><p class="small muted">FIT generation and 50% deemed export payments are separate. Metered exports are energy only; no export income or forgone export opportunity cost is included.</p></div>
+    </div>
+    <details><summary>How to interpret this report</summary><p class="small muted">Actual import expenditure is estimated from recorded meter power and VAT-inclusive Agile tariffs, not supplier-confirmed settlement. Matched figures use only periods with valid comparable consumption, generation and prices. Missing data is not zero or extrapolated. Estimates include qualified unchanged numeric states and nighttime FIT zero estimates when available.</p><p class="small muted" id="savings-method"></p><p class="small muted">This is an import cash comparison, not net profit, battery efficiency or an investment/payback forecast. Longer periods are more representative. Battery charging costs are included in actual import expenditure when recorded.</p></details>
+  </div>
+</section>
 <section class="card" id="modelling" aria-labelledby="modelling-title"><h2 id="modelling-title">Battery and demand modelling</h2><p class="muted">Advisory estimates · no inverter control</p><button type="button" id="modelling-load">Load modelling summary</button><p id="modelling-status" role="status">Uses saved history. No automatic refresh.</p><div id="modelling-result"></div></section>
 <section class="card diagnostics" id="diagnostics"><h2><svg class="cyan"><use href="#i-info"/></svg>Diagnostics</h2><p class="muted">Quality at last collection, with original reporting times. Not independent device measurement times. All times are Europe/London.</p><div class="table-scroll"><table><caption>Live source quality</caption><thead><tr><th scope="col">Source</th><th scope="col">Quality</th><th scope="col">Last report</th></tr></thead><tbody id="diagnostics-body"></tbody></table></div></section>
 <section class="card settings" id="settings"><h2><svg><use href="#i-settings"/></svg>Display settings</h2><div class="settings-options"><label><input type="checkbox" id="auto-refresh" checked> Refresh automatically</label><label><input type="checkbox" id="large-text"> Extra-large text</label></div><p class="muted">Display preferences are saved on this device. Live readings refresh every 15 seconds; prices and forecasts every five minutes. Hidden tabs pause requests.</p><p class="small">Inverter monitoring is read-only.</p></section>

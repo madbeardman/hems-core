@@ -18,6 +18,12 @@ export function reading(source, now = Date.now()) {
       && source.reading?.unit === 'W' && finite(source.reading?.value) && source.reading.value >= 0;
     return { value: valid ? source.reading.value : null, note: valid ? 'Older FIT AC report · accepted using recent activity from the FIT inverter.' : 'FIT activity is unverified or out of date' };
   }
+  const held = ['unchanged', 'derived_unchanged'].includes(source.status) || source.state_quality === 'unchanged' || source.includes_unchanged_states === true;
+  if (held) {
+    const fetched = Date.parse(source.fetched_at), observed = Date.parse(source.reading?.observed_at ?? source.reading?.observed_from);
+    const valid = source.retrieval_status === 'retrieved' && Number.isFinite(fetched) && now - fetched <= 300000 && fetched - now <= 30000 && Number.isFinite(observed) && observed - now <= 30000 && finite(source.reading?.value);
+    return { value: valid ? source.reading.value : null, note: valid ? 'Unchanged HA state · older report' : 'Retrieval unavailable or out of date' };
+  }
   if (!['valid', 'derived', 'estimated_with_assumed_zero'].includes(source.status)) return { value: null, note: humanStatus(source.status) };
   const value = source.reading?.value;
   const time = source.reading?.observed_at ?? source.reading?.observed_from;
@@ -34,7 +40,7 @@ export function solarEstimate(payload, now = Date.now()) {
   return payload.solar_total_w;
 }
 export function humanStatus(status) {
-  return ({ stale: 'Report is out of date', unpublished: 'Not published yet', not_configured: 'Not configured', unavailable: 'Unavailable', incomplete_sources: 'Some readings unavailable', invalid_balance: 'Inconsistent readings', timestamp_skew: 'Readings not aligned', mapping_unverified: 'Mapping needs confirmation' })[status] ?? 'Unavailable';
+  return ({ stale: 'Report is out of date', unpublished: 'Not published yet', not_configured: 'Not configured', unavailable: 'Unavailable', unavailable_state: 'Sensor unavailable', unknown_state: 'Sensor state unknown', invalid_state: 'Invalid sensor state', ha_timeout: 'Home Assistant timeout', ha_connection_failed: 'Home Assistant connection failed', unchanged: 'Unchanged HA state', incomplete_sources: 'Some readings unavailable', invalid_balance: 'Inconsistent readings', timestamp_skew: 'Readings not aligned', mapping_unverified: 'Mapping needs confirmation' })[status] ?? 'Unavailable';
 }
 export function intervals(feed) {
   if (!feed?.data || !Array.isArray(feed.data.intervals)) return [];
@@ -80,13 +86,14 @@ export function batteryView(data, now = Date.now()) {
     const stamp = Date.parse(sources?.[name]?.observed_at);
     const value = data[name];
     return finite(value) && value >= 0 && Number.isFinite(stamp)
-      && now - stamp <= 300000 && stamp - now <= 30000 ? value : null;
+      && (now - stamp <= 300000 || (sources?.[name]?.status === 'unchanged' && sources?.[name]?.retrieval_status === 'retrieved')) && stamp - now <= 30000 ? value : null;
   };
   const charge = currentPower('charge_power_w'), discharge = currentPower('discharge_power_w');
-  const state = charge > 0 && discharge > 0 ? 'Mixed flow' : charge > 0 ? 'Charging'
+  const heldPower = ['charge_power_w', 'discharge_power_w'].some(name => sources?.[name]?.status === 'unchanged');
+  const state = (charge > 0 && sources?.charge_power_w?.status === 'unchanged') || (discharge > 0 && sources?.discharge_power_w?.status === 'unchanged') ? 'Last-known flow' : charge > 0 && discharge > 0 ? 'Mixed flow' : charge > 0 ? 'Charging'
     : discharge > 0 ? 'Discharging' : charge === 0 && discharge === 0 ? 'Idle' : 'Power unavailable';
   return { soc: data.soc_percent, charge, discharge, state, socAt,
-    lastKnown: now - socAt > 300000, future: socAt > now };
+    heldPower, lastKnown: now - socAt > 300000, future: socAt > now };
 }
 export const londonTime = value => {
   const date = new Date(value);
@@ -95,7 +102,7 @@ export const londonTime = value => {
 
 // Gaps and assumptions must not become lines through invented measurements.
 export function historySegments(rows, intervalSeconds = 60) {
-  const accepted = new Set(['valid', 'fresh', 'derived', 'last_known', 'older_report_accepted_via_group', 'future_within_tolerance']);
+  const accepted = new Set(['valid', 'fresh', 'derived', 'last_known', 'older_report_accepted_via_group', 'future_within_tolerance', 'unchanged', 'derived_unchanged']);
   const segments = []; let segment = []; let previous = null;
   for (const row of rows ?? []) {
     const valid = finite(row.value) && Number.isFinite(row.sampled_at) && accepted.has(row.status);
@@ -113,7 +120,7 @@ export function historySegments(rows, intervalSeconds = 60) {
 export function costReading(payload, key, now = Date.now()) {
   const entry = payload?.readings?.[key];
   const fetched = Date.parse(payload?.fetched_at);
-  if (!Number.isFinite(fetched) || now - fetched > 180000 || fetched - now > 30000 || !finite(entry?.reading?.value) || !['valid', 'delayed_period'].includes(entry.status)) return null;
+  if (!Number.isFinite(fetched) || now - fetched > 180000 || fetched - now > 30000 || !finite(entry?.reading?.value) || !['valid', 'delayed_period', 'unchanged'].includes(entry.status)) return null;
   const today = londonDateKey(now);
   if (key.includes('_today_') && entry.period_day !== today) return null;
   return { ...entry, value: entry.reading.value };
@@ -159,4 +166,17 @@ export function plannerUsage(rating) {
 
 export function plannerDemandLabel(kwh) {
   return Number.isFinite(kwh) ? `${kwh.toFixed(1)} kWh` : '';
+}
+
+export function savingsDisplay(report) {
+  if (!report || typeof report !== 'object' || !report.financial || !report.coverage || !report.energy) return null;
+  const f = report.financial;
+  const money = n => finite(n) ? new Intl.NumberFormat('en-GB', {style:'currency', currency:'GBP'}).format(n) : '—';
+  const delta = f.savings_gbp;
+  return { actual: money(f.actual_import_gbp), counter: money(f.estimated_no_battery_gbp),
+    delta: money(delta), direction: !finite(delta) ? 'unknown' : delta > 0 ? 'saving' : delta < 0 ? 'extra' : 'neutral',
+    label: !finite(delta) || delta >= 0 ? 'Estimated avoided cost' : 'Estimated extra cost (negative saving)',
+    note: !finite(delta) ? 'No comparable financial coverage' : delta > 0 ? 'Lower import expenditure' : delta < 0 ? 'Higher import expenditure' : 'No expenditure difference',
+    percent: finite(f.percentage_reduction) ? `${f.percentage_reduction.toFixed(1)}%` : '—',
+    standalone: money(f.standalone_actual_import_gbp) };
 }

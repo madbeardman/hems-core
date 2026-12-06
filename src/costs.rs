@@ -116,7 +116,7 @@ fn london_day(time: DateTime<Utc>) -> NaiveDate {
 }
 fn adapt(entity: &EntityState, unit: &str, period: &str, now: DateTime<Utc>) -> Value {
     let attrs = &entity.attributes;
-    let mut result = json!({"status":"invalid_state","reading":null,"fetched_at":now,
+    let mut result = json!({"status":"invalid_state","reading":null,"fetched_at":now,"retrieval_status":"retrieved","device_observed_at":null,
         "source_timestamps":{"last_updated":entity.last_updated,"last_changed":entity.last_changed,"last_reported":entity.last_reported,"observed_at":entity.last_reported.unwrap_or(entity.last_updated)},
         "period_kind":period,"source_metadata":{},"timestamp_basis":"Home Assistant reports; period dates come from Octopus attributes"});
     // Deliberately allowlist metadata: no account numbers or full charge arrays.
@@ -134,12 +134,9 @@ fn adapt(entity: &EntityState, unit: &str, period: &str, now: DateTime<Utc>) -> 
         }
     }
     // Daily totals can update slowly; tariff values are validated by their
-    // effective interval instead of telemetry age. Instant demand stays strict.
-    let mut reading = match crate::home_assistant::validate_with_age(
-        entity,
-        now,
-        if period == "instant" { Some(300) } else { None },
-    ) {
+    // effective interval instead of telemetry age. Instant demand keeps an
+    // explicit unchanged state, with accounting confidence decided separately.
+    let mut reading = match crate::home_assistant::validate_with_age(entity, now, None) {
         Ok(r) => r,
         Err(error) => {
             result["status"] = crate::home_assistant::reading_error_status(error.as_ref()).into();
@@ -163,7 +160,11 @@ fn adapt(entity: &EntityState, unit: &str, period: &str, now: DateTime<Utc>) -> 
         return result;
     }
     let status = if period == "instant" {
-        "valid"
+        if crate::home_assistant::report_is_recent(reading.observed_at, now) {
+            "valid"
+        } else {
+            "unchanged"
+        }
     } else if period == "tariff" {
         match (stamp(&attrs["start"]), stamp(&attrs["end"])) {
             (Some(start), end)
@@ -243,9 +244,11 @@ pub async fn collect(state: CostsState) -> Value {
                     match tokio::time::timeout(Duration::from_secs(4), state.ha.entity(&id)).await {
                         Ok(Ok(entity)) => adapt(&entity, unit, period, Utc::now()),
                         Ok(Err(error)) => {
-                            json!({"status":crate::home_assistant::diagnostic_status(error.as_ref()),"reading":null})
+                            json!({"status":crate::home_assistant::diagnostic_status(error.as_ref()),"reading":null,"retrieval_status":"failed"})
                         }
-                        Err(_) => json!({"status":"ha_timeout","reading":null}),
+                        Err(_) => {
+                            json!({"status":"ha_timeout","reading":null,"retrieval_status":"failed"})
+                        }
                     }
                 };
                 entry["entity_id"] = json!(id);
@@ -391,7 +394,7 @@ mod tests {
         e.last_reported = Some(now() - chrono::Duration::seconds(301));
         e.last_updated = e.last_reported.unwrap();
         e.last_changed = e.last_updated;
-        assert_eq!(adapt(&e, "W", "instant", now())["status"], "stale");
+        assert_eq!(adapt(&e, "W", "instant", now())["status"], "unchanged");
         for value in ["unavailable", "NaN", "inf", "-1"] {
             let result = adapt(
                 &entity(value, "kWh", json!({"last_reset":"2026-10-29T00:00:00Z"})),

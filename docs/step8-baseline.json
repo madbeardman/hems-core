@@ -1,0 +1,300 @@
+{
+  "captured_at": "2026-12-05T18:07:35.415792+00:00",
+  "db_bytes": 1231388672,
+  "wal_bytes": 2636832,
+  "disk_free_bytes": 15460937728,
+  "schema": 7,
+  "accounting_count": 41,
+  "raw_sample_count": 992970,
+  "raw_last_24h_count": 32582,
+  "process": "PID    PPID   RSS %CPU     ELAPSED\n  34160       1 16112  0.3       10:15",
+  "service": "NRestarts=0\nExecMainStartTimestamp=Sat 2026-12-05 17:57:22 GMT\nActiveState=active",
+  "mem_available": "694296 kB",
+  "load": [
+    0.10546875,
+    0.19970703125,
+    0.4208984375
+  ],
+  "temperature": "temp=30.0'C",
+  "throttled": "throttled=0x0",
+  "tracking": {
+    "id": 1,
+    "started_at": 1796422394,
+    "next_finalize": 1796491800
+  },
+  "api_response_seconds": {
+    "/api/health": 0.1486,
+    "/api/accounting": 0.0066,
+    "/api/accounting/report?period=today": 0.0187,
+    "/api/accounting/report?period=all": 0.0192
+  },
+  "reports": {
+    "today": {
+      "as_of": 1796494057,
+      "accounted_through_at": 1796491800,
+      "calendar_start_at": 1796428800,
+      "calendar_end_at": 1796515200,
+      "status": "partial",
+      "methodology_versions": [
+        3
+      ],
+      "coverage": {
+        "actual_expenditure_seconds": 62880,
+        "before_collection_seconds": 0,
+        "calendar_elapsed_seconds": 65257,
+        "common_energy_seconds": 43260,
+        "comparison_percent": 66.29173881729163,
+        "comparison_seconds": 43260,
+        "complete_intervals": 15,
+        "current_partial_seconds": 457,
+        "eligible_elapsed_seconds": 65257,
+        "finalized_interval_seconds": 63000,
+        "finalized_intervals": 35,
+        "missing_comparable_energy_seconds": 19740,
+        "missing_tariff_seconds": 0,
+        "nighttime_fit_estimate_seconds": 28020,
+        "partial_intervals": 20,
+        "pending_or_missing_completed_seconds": 1800,
+        "unchanged_estimate_seconds": 34200,
+        "unchanged_nonzero_estimate_seconds": 0,
+        "unpriced_intervals": 0
+      },
+      "financial": {
+        "actual_import_gbp": 3.16662707601396,
+        "estimated_no_battery_gbp": 1.535674539888002,
+        "export_revenue_gbp": null,
+        "fit_payments_gbp": null,
+        "percentage_reduction": -106.20430916598411,
+        "savings_gbp": -1.6309525361259576,
+        "standalone_actual_import_gbp": 3.171059319483444,
+        "standing_charges_gbp": null
+      },
+      "grid_sources": [
+        "home_mini"
+      ],
+      "hybrid_dc_to_ac_factors": [
+        0.96
+      ],
+      "energy": {
+        "battery_charge_reported": {
+          "kwh": 10.610524999999997,
+          "covered_seconds": 62880,
+          "unchanged_estimate_seconds": 40560,
+          "nighttime_fit_estimate_seconds": 0,
+          "unchanged_nonzero_estimate_seconds": 0
+        },
+        "battery_discharge_reported": {
+          "kwh": 5.798408333333334,
+          "covered_seconds": 62880,
+          "unchanged_estimate_seconds": 19320,
+          "nighttime_fit_estimate_seconds": 0,
+          "unchanged_nonzero_estimate_seconds": 0
+        },
+        "estimated_solar_ac_equivalent": {
+          "kwh": 2.785106,
+          "covered_seconds": 45180,
+          "unchanged_estimate_seconds": 29160,
+          "nighttime_fit_estimate_seconds": 28140,
+          "unchanged_nonzero_estimate_seconds": 0
+        },
+        "fit_ac": {
+          "kwh": 1.4518333333333335,
+          "covered_seconds": 46620,
+          "unchanged_estimate_seconds": 960,
+          "nighttime_fit_estimate_seconds": 28140,
+          "unchanged_nonzero_estimate_seconds": 0
+        },
+        "grid_export": {
+          "kwh": 0.770438740299704,
+          "covered_seconds": 62880,
+          "unchanged_estimate_seconds": 0,
+          "nighttime_fit_estimate_seconds": 0,
+          "unchanged_nonzero_estimate_seconds": 0
+        },
+        "grid_import": {
+          "kwh": 10.951463740299705,
+          "covered_seconds": 62880,
+          "unchanged_estimate_seconds": 0,
+          "nighttime_fit_estimate_seconds": 0,
+          "unchanged_nonzero_estimate_seconds": 0
+        },
+        "household": {
+          "kwh": 6.521916666666667,
+          "covered_seconds": 62880,
+          "unchanged_estimate_seconds": 6540,
+          "nighttime_fit_estimate_seconds": 0,
+          "unchanged_nonzero_estimate_seconds": 0
+        },
+        "hybrid_solar_dc": {
+          "kwh": 1.6088249999999997,
+          "covered_seconds": 60240,
+          "unchanged_estimate_seconds": 36960,
+          "nighttime_fit_estimate_seconds": 0,
+          "unchanged_nonzero_estimate_seconds": 0
+        },
+        "total_solar_mixed_ac_dc": {
+          "kwh": 2.8425166666666666,
+          "covered_seconds": 45180,
+          "unchanged_estimate_seconds": 29160,
+          "nighttime_fit_estimate_seconds": 28140,
+          "unchanged_nonzero_estimate_seconds": 0
+        }
+      }
+    },
+    "all": {
+      "as_of": 1796494057,
+      "accounted_through_at": 1796491800,
+      "calendar_start_at": 1796342400,
+      "calendar_end_at": 1796515200,
+      "status": "partial",
+      "methodology_versions": [
+        1,
+        2,
+        3
+      ],
+      "coverage": {
+        "actual_expenditure_seconds": 69240,
+        "before_collection_seconds": 79994,
+        "calendar_elapsed_seconds": 151657,
+        "common_energy_seconds": 46560,
+        "comparison_percent": 64.97076594616469,
+        "comparison_seconds": 46560,
+        "complete_intervals": 16,
+        "current_partial_seconds": 457,
+        "eligible_elapsed_seconds": 71663,
+        "finalized_interval_seconds": 69406,
+        "finalized_intervals": 39,
+        "missing_comparable_energy_seconds": 22846,
+        "missing_tariff_seconds": 0,
+        "nighttime_fit_estimate_seconds": 31320,
+        "partial_intervals": 23,
+        "pending_or_missing_completed_seconds": 1800,
+        "unchanged_estimate_seconds": 37500,
+        "unchanged_nonzero_estimate_seconds": 0,
+        "unpriced_intervals": 0
+      },
+      "financial": {
+        "actual_import_gbp": 3.1666835399368627,
+        "estimated_no_battery_gbp": 1.600483974888002,
+        "export_revenue_gbp": null,
+        "fit_payments_gbp": null,
+        "percentage_reduction": -97.85787234504858,
+        "savings_gbp": -1.5661995650488603,
+        "standalone_actual_import_gbp": 3.1711806185541667,
+        "standing_charges_gbp": null
+      },
+      "grid_sources": [
+        "home_mini"
+      ],
+      "hybrid_dc_to_ac_factors": [
+        0.96
+      ],
+      "energy": {
+        "battery_charge_reported": {
+          "kwh": 10.610524999999997,
+          "covered_seconds": 66180,
+          "unchanged_estimate_seconds": 43860,
+          "nighttime_fit_estimate_seconds": 0,
+          "unchanged_nonzero_estimate_seconds": 0
+        },
+        "battery_discharge_reported": {
+          "kwh": 6.333375,
+          "covered_seconds": 69240,
+          "unchanged_estimate_seconds": 19320,
+          "nighttime_fit_estimate_seconds": 0,
+          "unchanged_nonzero_estimate_seconds": 0
+        },
+        "estimated_solar_ac_equivalent": {
+          "kwh": 2.785106,
+          "covered_seconds": 48480,
+          "unchanged_estimate_seconds": 32460,
+          "nighttime_fit_estimate_seconds": 31440,
+          "unchanged_nonzero_estimate_seconds": 0
+        },
+        "fit_ac": {
+          "kwh": 1.4518333333333335,
+          "covered_seconds": 49920,
+          "unchanged_estimate_seconds": 960,
+          "nighttime_fit_estimate_seconds": 31440,
+          "unchanged_nonzero_estimate_seconds": 0
+        },
+        "grid_export": {
+          "kwh": 0.8231651633153255,
+          "covered_seconds": 69240,
+          "unchanged_estimate_seconds": 0,
+          "nighttime_fit_estimate_seconds": 0,
+          "unchanged_nonzero_estimate_seconds": 0
+        },
+        "grid_import": {
+          "kwh": 10.951815163315326,
+          "covered_seconds": 69240,
+          "unchanged_estimate_seconds": 0,
+          "nighttime_fit_estimate_seconds": 0,
+          "unchanged_nonzero_estimate_seconds": 0
+        },
+        "household": {
+          "kwh": 6.9389666666666665,
+          "covered_seconds": 69240,
+          "unchanged_estimate_seconds": 6540,
+          "nighttime_fit_estimate_seconds": 0,
+          "unchanged_nonzero_estimate_seconds": 0
+        },
+        "hybrid_solar_dc": {
+          "kwh": 1.6088249999999997,
+          "covered_seconds": 63540,
+          "unchanged_estimate_seconds": 40260,
+          "nighttime_fit_estimate_seconds": 0,
+          "unchanged_nonzero_estimate_seconds": 0
+        },
+        "total_solar_mixed_ac_dc": {
+          "kwh": 2.8425166666666666,
+          "covered_seconds": 48480,
+          "unchanged_estimate_seconds": 32460,
+          "nighttime_fit_estimate_seconds": 31440,
+          "unchanged_nonzero_estimate_seconds": 0
+        }
+      }
+    }
+  },
+  "validated_examples": [
+    {
+      "start_at": 1796427000,
+      "finalized": true,
+      "methodology_version": 3,
+      "grid_import_kwh": 0.0,
+      "rate_gbp_per_kwh": 0.3169,
+      "actual_import_gbp": 0.0,
+      "counterfactual_import_kwh": 0.11025000000000001,
+      "cash_difference_gbp": 0.034938225,
+      "matched_seconds": 1800
+    },
+    {
+      "start_at": 1796441400,
+      "finalized": true,
+      "methodology_version": 3,
+      "grid_import_kwh": 3.0215750000000003,
+      "rate_gbp_per_kwh": 0.2817,
+      "actual_import_gbp": 0.8511776775000001,
+      "counterfactual_import_kwh": 0.09692499999999997,
+      "cash_difference_gbp": -0.823873905,
+      "matched_seconds": 1800
+    },
+    {
+      "start_at": 1796490000,
+      "finalized": true,
+      "methodology_version": 3,
+      "grid_import_kwh": 0.0,
+      "rate_gbp_per_kwh": 0.6277,
+      "actual_import_gbp": 0.0,
+      "counterfactual_import_kwh": 0.11358333333333329,
+      "cash_difference_gbp": 0.0712962583333333,
+      "matched_seconds": 1800
+    }
+  ],
+  "validation_at_18_11": {
+    "invariant_failures": 0,
+    "warnings": 18,
+    "v4_finalized_slots": 1,
+    "v4_coverage_percent": 100
+  }
+}

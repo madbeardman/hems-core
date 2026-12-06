@@ -21,7 +21,7 @@ const MAX_DAYS: u64 = 90;
 const GRACE_SECONDS: i64 = 2 * 3600;
 const BATCH_SIZE: usize = 4;
 
-fn day_bounds(day: NaiveDate) -> Range<i64> {
+pub(crate) fn day_bounds(day: NaiveDate) -> Range<i64> {
     let midnight = |date: NaiveDate| {
         date.and_hms_opt(0, 0, 0)
             .unwrap()
@@ -33,57 +33,68 @@ fn day_bounds(day: NaiveDate) -> Range<i64> {
     midnight(day)..midnight(day + Days::new(1))
 }
 
-fn actual_consumption(db: &Connection, bounds: &Range<i64>) -> Result<(Option<f64>, i64), Error> {
+#[derive(Default)]
+pub(crate) struct IntegratedHousehold {
+    pub energy: f64,
+    pub covered: i64,
+    pub latest_sample: Option<i64>,
+    pub latest_measurement: Option<i64>,
+    pub latest_valid: bool,
+}
+
+pub(crate) fn integrate_household(
+    db: &Connection,
+    bounds: &Range<i64>,
+    from: i64,
+    through: i64,
+) -> Result<IntegratedHousehold, Error> {
     // Only the configured household sensor has valid status and entity provenance.
-    // The derived AC balance and grid-import readings never qualify.
-    let mut query = db.prepare_cached(
-        "SELECT sampled_at, value, observed_at, fetched_at, json_extract(provenance, '$.entity_id'), status, unit
-         FROM samples
-         WHERE metric='household' AND sampled_at BETWEEN ?1 AND ?2
-         ORDER BY sampled_at",
-    )?;
-    let mut rows = query.query([
-        bounds.start - MAX_POWER_GAP_SECONDS,
-        bounds.end + MAX_POWER_GAP_SECONDS,
-    ])?;
-    let mut previous: Option<((i64, f64), String)> = None;
-    let (mut energy, mut covered) = (0.0, 0);
-    while let Some(row) = rows.next()? {
-        let at: i64 = row.get(0)?;
-        let watts: Option<f64> = row.get(1)?;
-        let status: String = row.get(5)?;
-        let unit: Option<String> = row.get(6)?;
-        let Some(watts) = watts.filter(|value| {
-            status == "valid" && unit.as_deref() == Some("W") && value.is_finite() && *value >= 0.
-        }) else {
-            previous = None;
-            continue;
-        };
-        let observed = row
-            .get::<_, Option<String>>(2)?
-            .and_then(|s| s.parse::<DateTime<Utc>>().ok());
-        let fetched = row.get::<_, String>(3)?.parse::<DateTime<Utc>>().ok();
-        let entity: Option<String> = row.get(4)?;
-        let fresh = observed.zip(fetched).is_some_and(|(observed, fetched)| {
-            (-30..=300).contains(&(fetched - observed).num_seconds())
-        });
-        let Some(entity) = entity.filter(|id| !id.is_empty() && fresh) else {
-            previous = None;
-            continue;
-        };
-        let point = (at, watts);
-        if let Some((last, last_entity)) = &previous
-            && *last_entity == entity
-            && let Some((kwh, seconds)) = integrate_power(*last, point, bounds)
-        {
-            energy += kwh;
-            covered += seconds;
+    // The shared loader rejects the derived AC balance and all assumed zeros.
+    let points = crate::power_history::load(db, "household", from, through)?;
+    let mut previous = None;
+    let mut result = IntegratedHousehold::default();
+    for point in &points {
+        if bounds.contains(&point.at) {
+            result.latest_valid = false;
         }
-        previous = Some((point, entity));
+        let Some(reading) = &point.reading else {
+            previous = None;
+            continue;
+        };
+        let current = (point.at, reading.value);
+        if let Some((last, last_entity)) = previous
+            && last_entity == &reading.entity
+            && let Some((kwh, seconds)) = integrate_power(last, current, bounds)
+        {
+            result.energy += kwh;
+            result.covered += seconds;
+        }
+        if bounds.contains(&point.at) {
+            result.latest_sample = Some(point.at);
+            result.latest_measurement = result.latest_measurement.max(Some(reading.observed_at));
+            result.latest_valid = true;
+        }
+        previous = Some((current, &reading.entity));
     }
-    // Requiring full coverage avoids reporting a partial total or scaling up missing demand.
-    let actual = (covered == bounds.end - bounds.start && energy.is_finite()).then_some(energy);
-    Ok((actual, covered))
+    Ok(result)
+}
+
+fn actual_consumption(
+    db: &Connection,
+    bounds: &Range<i64>,
+    recording_start: i64,
+) -> Result<(Option<f64>, i64, Option<f64>), Error> {
+    let result = integrate_household(
+        db,
+        bounds,
+        (bounds.start - MAX_POWER_GAP_SECONDS).max(recording_start),
+        bounds.end + MAX_POWER_GAP_SECONDS,
+    )?;
+    // Only a full day qualifies for forecast accuracy reporting.
+    let actual = (result.covered == bounds.end - bounds.start && result.energy.is_finite())
+        .then_some(result.energy);
+    let recorded = (result.covered > 0 && result.energy.is_finite()).then_some(result.energy);
+    Ok((actual, result.covered, recorded))
 }
 
 pub(crate) async fn reconcile(history: &History) -> Result<bool, Error> {
@@ -93,12 +104,13 @@ pub(crate) async fn reconcile(history: &History) -> Result<bool, Error> {
         .await
 }
 
-fn reconcile_at(
+pub(crate) fn reconcile_at(
     db: &mut Connection,
     now: DateTime<Utc>,
     retention_days: u64,
 ) -> Result<bool, Error> {
     let today = london_today(now);
+    let recording_start = crate::demand_today::recording_start(db)?;
     let mut pending = Vec::with_capacity(BATCH_SIZE);
     {
         let mut cached =
@@ -106,6 +118,9 @@ fn reconcile_at(
         for age in 1..=MAX_DAYS.min(retention_days + 1) {
             let day = today - Days::new(age);
             let bounds = day_bounds(day);
+            if bounds.end <= recording_start {
+                break; // Never create or revise pre-Step-5 historical records.
+            }
             if now.timestamp() < bounds.end + GRACE_SECONDS {
                 continue;
             }
@@ -128,20 +143,27 @@ fn reconcile_at(
     }
     let mut results = Vec::with_capacity(pending.len());
     for (day, bounds) in pending {
-        let (actual, covered) = actual_consumption(db, &bounds)?;
-        results.push((day, actual, covered));
+        let (actual, covered, recorded) = actual_consumption(db, &bounds, recording_start)?;
+        results.push((day, actual, covered, recorded));
     }
     let tx = db.transaction()?;
     {
         let mut save = tx.prepare(
-            "INSERT INTO household_actuals (day, actual_kwh, covered_seconds, reconciled_at)
-             VALUES (?1, ?2, ?3, ?4)
+            "INSERT INTO household_actuals (day, actual_kwh, covered_seconds, reconciled_at, recorded_kwh)
+             VALUES (?1, ?2, ?3, ?4, ?5)
              ON CONFLICT(day) DO UPDATE SET actual_kwh=excluded.actual_kwh,
-                 covered_seconds=excluded.covered_seconds, reconciled_at=excluded.reconciled_at
+                 covered_seconds=excluded.covered_seconds, reconciled_at=excluded.reconciled_at,
+                 recorded_kwh=excluded.recorded_kwh
              WHERE household_actuals.actual_kwh IS NULL",
         )?;
-        for (day, actual, covered) in &results {
-            save.execute(params![day.to_string(), actual, covered, now.timestamp()])?;
+        for (day, actual, covered, recorded) in &results {
+            save.execute(params![
+                day.to_string(),
+                actual,
+                covered,
+                now.timestamp(),
+                recorded
+            ])?;
         }
     }
     tx.commit()?;
@@ -167,6 +189,8 @@ struct Day {
     forecast_at: Option<DateTime<Utc>>,
     forecast_origin: Option<String>,
     actual_demand_kwh: Option<f64>,
+    recorded_kwh: Option<f64>,
+    partial_first_day: bool,
     actual_status: ActualStatus,
     covered_seconds: Option<i64>,
     day_seconds: i64,
@@ -233,13 +257,14 @@ fn report(
     retention_days: u64,
 ) -> Result<Report, Error> {
     let today = london_today(now);
+    let recording_start = crate::demand_today::recording_start(db)?;
     let mut query = db.prepare(
         "WITH RECURSIVE dates(day) AS (
              VALUES (?1)
              UNION ALL SELECT date(day, '+1 day') FROM dates WHERE day < ?2
          )
          SELECT dates.day, p.day_type, p.usage_rating, p.demand_forecast, p.forecast_at, p.forecast_origin,
-                a.actual_kwh, a.covered_seconds, a.reconciled_at
+                a.actual_kwh, a.covered_seconds, a.reconciled_at, a.recorded_kwh
          FROM dates
          LEFT JOIN household_plans p ON p.plan_date=dates.day
          LEFT JOIN household_actuals a ON a.day=dates.day
@@ -265,6 +290,8 @@ fn report(
         let checked: Option<i64> = row.get(8)?;
         let actual_status = if actual_demand_kwh.is_some() {
             ActualStatus::Complete
+        } else if checked.is_none() && bounds.end <= recording_start {
+            ActualStatus::Unavailable
         } else if now.timestamp() < bounds.end + GRACE_SECONDS {
             ActualStatus::Provisional
         } else if let Some(seconds) = covered_seconds {
@@ -273,7 +300,7 @@ fn report(
             } else {
                 ActualStatus::Unavailable
             }
-        } else if date < today - Days::new(retention_days + 1) {
+        } else if bounds.end <= recording_start || date < today - Days::new(retention_days + 1) {
             ActualStatus::Unavailable
         } else {
             ActualStatus::Pending
@@ -295,6 +322,8 @@ fn report(
             forecast_origin: row.get(5)?,
             forecast,
             actual_demand_kwh,
+            recorded_kwh: row.get::<_, Option<f64>>(9)?.or(actual_demand_kwh),
+            partial_first_day: recording_start > bounds.start && recording_start < bounds.end,
             actual_status,
             covered_seconds,
             day_seconds: bounds.end - bounds.start,
@@ -400,14 +429,14 @@ mod tests {
                 load_day(db, &bounds, 500., false)?;
                 insert_sample(db, bounds.start, 9000., "grid_import", "valid")?;
                 insert_sample(db, bounds.start, 9000., "household_ac_balance", "derived")?;
-                let (kwh, seconds) = actual_consumption(db, &bounds)?;
+                let (kwh, seconds, _) = actual_consumption(db, &bounds, i64::MIN)?;
                 assert!((kwh.unwrap() - hours as f64 / 2.).abs() < 1e-9);
                 assert_eq!(seconds, hours * 3600);
                 db.execute(
                     "UPDATE samples SET status='estimated_with_assumed_zero' WHERE metric='household' AND sampled_at=?1",
                     [bounds.start + 3600],
                 )?;
-                let (kwh, coverage) = actual_consumption(db, &bounds)?;
+                let (kwh, coverage, _) = actual_consumption(db, &bounds, i64::MIN)?;
                 assert_eq!(kwh, None);
                 assert_eq!(coverage, seconds - 120);
             }
@@ -430,6 +459,10 @@ mod tests {
         history
             .run(move |db| {
                 load_day(db, &day_bounds(day), 500., true)?;
+                db.execute(
+                    "UPDATE household_tracking SET started_at=?1",
+                    [day_bounds(day).start],
+                )?;
                 reconcile_at(db, late, 30)?;
                 let provisional = report(db, late, 7, 30)?.days.pop().unwrap();
                 assert_eq!(provisional.actual_status, ActualStatus::Provisional);
@@ -511,7 +544,7 @@ mod tests {
                     ("2026-12-08", Some(100.)),
                 ] {
                     db.execute(
-                        "INSERT INTO household_actuals VALUES (?1, ?2, 3600, ?3)",
+                        "INSERT INTO household_actuals (day, actual_kwh, covered_seconds, reconciled_at) VALUES (?1, ?2, 3600, ?3)",
                         params![day, actual, now.timestamp()],
                     )?;
                 }
