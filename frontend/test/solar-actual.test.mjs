@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { solarActualView } from '../src/model.mjs';
 const now=Date.parse('2026-12-08T12:00:00Z');
-const forecasts = values=>({forecasts:['fit','hybrid_1','hybrid_2'].map((array,i)=>({array,horizon:'today',entity_id:array,status:'valid',reading:{value:values[i],observed_at:new Date(now).toISOString()}}))});
+const forecasts = values=>({forecasts:['fit','hybrid_1','hybrid_2'].map((array,i)=>({array,horizon:'today',target_day:'2026-12-08',entity_id:array,status:'valid',reading:{value:values[i],observed_at:new Date(now-36*3600000).toISOString()}}))});
 const item=(actual,covered=3600)=>({actual_kwh:actual,covered_seconds:covered,coverage_percent:50,status:'partial'});
 const payload={date:'2026-12-08',mapping_confirmed:true,arrays:{fit:item(1.58),hybrid_1:item(0.4),hybrid_2:item(0.7)},combined:item(2.68),hybrid_dc_to_ac_factors:[0.96]};
 test('actuals compare with latest forecast revision and preserve partial status',()=>{

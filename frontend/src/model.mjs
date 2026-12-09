@@ -60,20 +60,22 @@ export function dayRates(feed, offset, now = Date.now()) {
 export function currentRate(feed, now = Date.now()) {
   return intervals(feed).find(r => Date.parse(r.start) <= now && now < Date.parse(r.end)) ?? null;
 }
-export function forecast(data, array, horizon, now = Date.now()) {
-  const matches = (data?.forecasts ?? []).filter(r => r.array === array && r.horizon === horizon);
+export function forecastEntry(data, array, horizon, now = Date.now()) {
+  const [year, month, day] = londonDateKey(now).split('-').map(Number);
+  const target = new Date(Date.UTC(year, month - 1, day + (horizon === 'tomorrow' ? 1 : 0))).toISOString().slice(0, 10);
+  const matches = (data?.forecasts ?? []).filter(r => r.array === array && r.target_day === target);
   if (matches.length !== 1) return null;
   const r = matches[0];
-  const stamp = Date.parse(r.reading?.observed_at);
-  const limit = finite(data.max_age_seconds) ? data.max_age_seconds * 1000 : 8100000;
-  if (r.status !== 'valid' || !finite(r.reading?.value) || r.reading.value < 0 || !Number.isFinite(stamp) || now - stamp > limit || stamp - now > 30000) return null;
-  if (londonDateKey(stamp) !== londonDateKey(now)) return null;
-  return r.reading.value;
+  if (r.status !== 'valid' || !finite(r.reading?.value) || r.reading.value < 0) return null;
+  return r;
+}
+export function forecast(data, array, horizon, now = Date.now()) {
+  return forecastEntry(data, array, horizon, now)?.reading.value ?? null;
 }
 export function forecastTotal(data, horizon, now = Date.now()) {
-  const values = ['fit', 'hybrid_1', 'hybrid_2'].map(array => forecast(data, array, horizon, now));
-  const ids = (data?.forecasts ?? []).filter(r => r.horizon === horizon).map(r => r.entity_id);
-  return values.every(finite) && new Set(ids).size === 3 ? values.reduce((a, b) => a + b, 0) : null;
+  const entries = ['fit', 'hybrid_1', 'hybrid_2'].map(array => forecastEntry(data, array, horizon, now));
+  return entries.every(r => r?.entity_id) && new Set(entries.map(r => r.entity_id)).size === 3
+    ? entries.reduce((sum, r) => sum + r.reading.value, 0) : null;
 }
 export function batteryView(data, now = Date.now()) {
   if (!finite(data?.soc_percent) || data.soc_percent < 0 || data.soc_percent > 100) return null;

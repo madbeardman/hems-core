@@ -1,5 +1,11 @@
 # HEMS-Core changelog
 
+## 0.5.3 — 2026-12-09
+
+- Accept valid unchanged solar forecasts without a timestamp-age limit. Retain date-scoped snapshots for failed retrievals and restart recovery.
+- Resolve London midnight rollover from Home Assistant report dates and carry forward the previous tomorrow forecast; show cached status and preserve actual-versus-forecast comparisons.
+- Serve the dashboard from the existing background collector and indexed snapshots instead of additional Home Assistant requests.
+
 ## 0.5.2 — 2026-12-08
 
 - Display today’s recorded actual solar generation, forecast difference, combined forecast achievement and coverage using existing accounting records. Confirmed installation mapping: hybrid input 2 NW, input 1 W.

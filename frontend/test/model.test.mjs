@@ -19,11 +19,13 @@ test('current prices respect exclusive ends, coverage gaps and negative GBP valu
   assert.equal(currentRate(feed, now - 1), null);
   assert.equal(currentRate(null, now), null);
 });
-test('forecast totals require three distinct valid sources, without stale or missing data', () => {
-  const make = () => ({ max_age_seconds: 8100, forecasts: ['fit', 'hybrid_1', 'hybrid_2'].map((array, i) => ({ array, horizon: 'tomorrow', entity_id: `sensor.fixture_${i}`, status: 'valid', reading: { value: i + 1, observed_at: stamp } })) });
+test('forecast totals require three distinct valid sources, with applicable dates and no missing data', () => {
+  const make = () => ({ max_age_seconds: 8100, forecasts: ['fit', 'hybrid_1', 'hybrid_2'].map((array, i) => ({ array, horizon: 'tomorrow', target_day: '2026-10-29', entity_id: `sensor.fixture_${i}`, status: 'valid', reading: { value: i + 1, observed_at: stamp } })) });
   assert.equal(forecastTotal(make(), 'tomorrow', now), 6);
   assert.equal(forecast(make(), 'fit', 'today', now), null);
-  assert.equal(forecastTotal(make(), 'tomorrow', now + 8100001), null);
+  assert.equal(forecastTotal(make(), 'tomorrow', now + 8100001), 6);
+  assert.equal(forecastTotal(make(), 'today', now + 86400000), 6);
+  assert.equal(forecastTotal(make(), 'tomorrow', now + 86400000), null);
   const partial = make(); partial.forecasts.pop(); assert.equal(forecastTotal(partial, 'tomorrow', now), null);
   const repeated = make(); repeated.forecasts[2].entity_id = repeated.forecasts[0].entity_id; assert.equal(forecastTotal(repeated, 'tomorrow', now), null);
 });

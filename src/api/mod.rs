@@ -65,7 +65,6 @@ pub fn router(state: AppState) -> Router {
         .route("/energy", get(energy))
         .route("/grid-export", get(grid_export::get))
         .route("/prices", get(prices))
-        .route("/forecasts", get(forecasts))
         .with_state(state)
 }
 
@@ -75,8 +74,8 @@ pub struct CollectionConfig {
     rates_entity: String,
     next_day_rates_entity: String,
     pv_confirmed: bool,
-    forecast_entities: Vec<String>,
-    forecast_confirmed: bool,
+    pub(crate) forecast_entities: Vec<String>,
+    pub(crate) forecast_confirmed: bool,
 }
 impl CollectionConfig {
     pub(crate) fn solar_actual_mapping(&self) -> crate::solar_today::Mapping {
@@ -1399,12 +1398,10 @@ mod http_tests {
     }
 }
 
-// Two-hour expected reporting cadence plus a 15-minute scheduling grace period.
+// Informational expected provider cadence, never an expiry.
 const FORECAST_UPDATE_INTERVAL_SECONDS: i64 = 7200;
-const FORECAST_GRACE_SECONDS: i64 = 900;
-const FORECAST_MAX_AGE_SECONDS: i64 = FORECAST_UPDATE_INTERVAL_SECONDS + FORECAST_GRACE_SECONDS;
 
-fn forecast_orientation(array: &str) -> &'static str {
+pub(crate) fn forecast_orientation(array: &str) -> &'static str {
     match array {
         "fit" => "SW",
         "hybrid_1" => "NW",
@@ -1414,7 +1411,7 @@ fn forecast_orientation(array: &str) -> &'static str {
 }
 
 // Horizon and physical array are configured explicitly; entity names are never inferred.
-const FORECAST_INPUTS: &[(&str, &str, &str)] = &[
+pub(crate) const FORECAST_INPUTS: &[(&str, &str, &str)] = &[
     ("fit", "today", "HEMS_FORECAST_FIT_TODAY_ENTITY"),
     ("fit", "tomorrow", "HEMS_FORECAST_FIT_TOMORROW_ENTITY"),
     ("hybrid_1", "today", "HEMS_FORECAST_HYBRID1_TODAY_ENTITY"),
@@ -1476,11 +1473,7 @@ async fn forecasts(State(state): State<AppState>) -> Json<serde_json::Value> {
                     "last_reported":entity.last_reported,
                     "observed_at":entity.last_reported.unwrap_or(entity.last_updated),
                 });
-                crate::home_assistant::validate(
-                    &entity,
-                    chrono::Utc::now(),
-                    FORECAST_MAX_AGE_SECONDS,
-                )
+                crate::home_assistant::validate_with_age(&entity, chrono::Utc::now(), None)
             }) {
                 Ok(mut reading) => match forecast_value(&mut reading) {
                     Ok(()) => {
@@ -1498,8 +1491,7 @@ async fn forecasts(State(state): State<AppState>) -> Json<serde_json::Value> {
     Json(
         serde_json::json!({"fetched_at":chrono::Utc::now(),"timezone":"Europe/London",
         "expected_update_interval_seconds":FORECAST_UPDATE_INTERVAL_SECONDS,
-        "freshness_grace_seconds":FORECAST_GRACE_SECONDS,
-        "max_age_seconds":FORECAST_MAX_AGE_SECONDS,"mappings_confirmed":state.collection.forecast_confirmed,
+        "mappings_confirmed":state.collection.forecast_confirmed,
         "forecasts":entries}),
     )
 }
@@ -1510,30 +1502,21 @@ mod forecast_tests {
     #[test]
     fn forecast_cadence_grace_and_array_directions() {
         let now = chrono::Utc::now();
-        let timestamp = now - chrono::Duration::seconds(7200 + 300);
-        let entity: crate::home_assistant::EntityState =
-            serde_json::from_value(serde_json::json!({
-                "state":"3.035","attributes":{"unit_of_measurement":"kWh"},
-                "last_updated":timestamp,"last_changed":timestamp,"last_reported":timestamp,
-            }))
-            .unwrap();
-        assert!(crate::home_assistant::validate(&entity, now, FORECAST_MAX_AGE_SECONDS).is_ok());
-        assert!(
-            crate::home_assistant::validate(
-                &entity,
-                timestamp + chrono::Duration::seconds(8100),
-                FORECAST_MAX_AGE_SECONDS
-            )
-            .is_ok()
-        );
-        assert!(
-            crate::home_assistant::validate(
-                &entity,
-                timestamp + chrono::Duration::seconds(8101),
-                FORECAST_MAX_AGE_SECONDS
-            )
-            .is_err()
-        );
+        for hours in [2, 6, 12, 30] {
+            let timestamp = now - chrono::Duration::hours(hours);
+            let entity: crate::home_assistant::EntityState =
+                serde_json::from_value(serde_json::json!({
+                    "state":"0","attributes":{"unit_of_measurement":"kWh"},
+                    "last_updated":timestamp,"last_changed":timestamp,"last_reported":timestamp,
+                }))
+                .unwrap();
+            assert_eq!(
+                crate::home_assistant::validate_with_age(&entity, now, None)
+                    .unwrap()
+                    .value,
+                0.0
+            );
+        }
         assert_eq!(forecast_orientation("fit"), "SW");
         assert_eq!(forecast_orientation("hybrid_1"), "NW");
         assert_eq!(forecast_orientation("hybrid_2"), "W");
@@ -1561,7 +1544,7 @@ mod forecast_tests {
         assert!(forecast_value(&mut r).is_err());
     }
     #[tokio::test]
-    async fn forecast_reads_preserve_source_and_reject_stale_data() {
+    async fn forecast_reads_preserve_source_and_accept_old_data() {
         let now = chrono::Utc::now();
         let old = now - chrono::Duration::hours(3);
         let mock = Router::new().route("/api/states/{id}", get(move |axum::extract::Path(id): axum::extract::Path<String>| async move {
@@ -1601,9 +1584,9 @@ mod forecast_tests {
             response["forecasts"][1]["source_timestamps"]["last_updated"],
             serde_json::json!(old)
         );
-        assert_eq!(response["max_age_seconds"], 8100);
-        assert_eq!(response["forecasts"][1]["status"], "stale");
-        assert!(response["forecasts"][1]["reading"].is_null());
+        assert!(response["max_age_seconds"].is_null());
+        assert_eq!(response["forecasts"][1]["status"], "valid");
+        assert_eq!(response["forecasts"][1]["reading"]["value"], 3.1);
         task.abort();
     }
 

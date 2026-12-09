@@ -12,6 +12,7 @@ mod modelling;
 mod planner;
 mod power_history;
 mod salus;
+mod solar_forecast;
 mod solar_today;
 mod weather;
 
@@ -83,6 +84,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .nest("/api/demand-today", demand_today::router(history.clone()))
         .nest("/api/accounting", accounting::router(history.clone()))
+        .nest(
+            "/api/forecasts",
+            solar_forecast::router(history.clone(), state.collection.clone()),
+        )
         .nest("/api/history", history::router(history))
         .merge(frontend::router())
         .nest("/api", api::router(state).merge(costs::router(costs)));

@@ -20,6 +20,7 @@ pub struct History {
     db: Arc<Mutex<Connection>>,
     slots: Arc<tokio::sync::Semaphore>,
     report_slot: Arc<tokio::sync::Semaphore>,
+    pub(crate) forecast_observations: Arc<Mutex<Option<Value>>>,
     pub config: HistoryConfig,
 }
 #[derive(Clone)]
@@ -62,6 +63,7 @@ impl History {
             db: Arc::new(Mutex::new(db)),
             slots: Arc::new(tokio::sync::Semaphore::new(4)),
             report_slot: Arc::new(tokio::sync::Semaphore::new(1)),
+            forecast_observations: Arc::new(Mutex::new(None)),
             config,
         })
     }
@@ -120,16 +122,33 @@ impl History {
         fetched: DateTime<Utc>,
     ) -> Result<(), Error> {
         let interval = self.config.interval as i64;
+        let observations = (kind == "forecasts").then(|| payload.clone());
         self.run(move |db| record(db, kind, &payload, fetched, interval))
-            .await
+            .await?;
+        if let Some(payload) = observations {
+            *self
+                .forecast_observations
+                .lock()
+                .map_err(|_| "forecast lock poisoned")? = Some(payload);
+        }
+        Ok(())
     }
     async fn prune(&self) -> Result<(), Error> {
-        let cutoff = (Utc::now() - chrono::Duration::days(self.config.days)).timestamp();
+        let now = Utc::now();
+        let today = now
+            .with_timezone(&chrono_tz::Europe::London)
+            .date_naive()
+            .to_string();
+        let cutoff = (now - chrono::Duration::days(self.config.days)).timestamp();
         // Bounded deletion batches avoid long write locks on SD cards. Old data is
         // removed gradually if retention is shortened substantially.
         self.run(move |db| { let tx = db.transaction()?;
             for (table, column) in [("samples", "sampled_at"), ("snapshots", "first_seen"), ("prices", "end_at")] {
-                tx.execute(&format!("DELETE FROM {table} WHERE rowid IN (SELECT rowid FROM {table} WHERE {column} < ? LIMIT 5000)"), [cutoff])?;
+                if table == "snapshots" {
+                    tx.execute("DELETE FROM snapshots WHERE rowid IN (SELECT rowid FROM snapshots WHERE first_seen < ?1 AND NOT (kind='forecasts' AND status='valid' AND target_day>=?2) LIMIT 5000)", params![cutoff,today])?;
+                } else {
+                    tx.execute(&format!("DELETE FROM {table} WHERE rowid IN (SELECT rowid FROM {table} WHERE {column} < ? LIMIT 5000)"), [cutoff])?;
+                }
             } tx.commit()?; Ok(()) }).await
     }
 }
@@ -354,11 +373,12 @@ fn sample(
     )?;
     Ok(inserted != 0)
 }
-fn target_day(entry: &Value, fetched: DateTime<Utc>) -> String {
+pub(crate) fn target_day(entry: &Value, fetched: DateTime<Utc>) -> String {
     // HA's today/tomorrow sensor refers to the London date of the source update,
     // not the date we happen to fetch it (important around midnight / outages).
-    let source = entry["source_timestamps"]["last_updated"]
+    let source = entry["source_timestamps"]["last_reported"]
         .as_str()
+        .or(entry["source_timestamps"]["last_updated"].as_str())
         .and_then(|s| s.parse::<DateTime<Utc>>().ok())
         .unwrap_or(fetched);
     let date = source
@@ -411,7 +431,7 @@ fn record(
                 for entry in entries {
                     let mut entry = entry.clone();
                     entry["target_day_basis"] = json!(
-                        "Europe/London source last_updated date plus configured horizon; fallback fetch date when no source timestamp; provider target date unavailable"
+                        "Europe/London source report date (last_reported or last_updated) plus configured horizon; fallback fetch date when no source timestamp; provider target date unavailable"
                     );
                     entry["provider_issued_at"] = Value::Null;
                     let day = target_day(&entry, fetched);

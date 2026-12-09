@@ -1,4 +1,4 @@
-import { finite, power, reading, humanStatus, intervals, currentRate, forecast, forecastTotal, batteryView, londonTime, dayRates, historySegments, costReading, todayCostTotal, solarEstimate, socReport, gridExportView, plannerUsage, plannerUsageBands, plannerDemandLabel, savingsDisplay, heatingView, solarActualView } from './model.mjs';
+import { finite, power, reading, humanStatus, intervals, currentRate, forecast, forecastEntry, forecastTotal, batteryView, londonTime, dayRates, historySegments, costReading, todayCostTotal, solarEstimate, socReport, gridExportView, plannerUsage, plannerUsageBands, plannerDemandLabel, savingsDisplay, heatingView, solarActualView } from './model.mjs';
 import { make, renderModelling } from './modelling.mjs';
 const $ = id => document.getElementById(id);
 const put = (id, value) => { const node = $(id); if (node && node.textContent !== String(value)) node.textContent = value; };
@@ -85,13 +85,14 @@ function pricesRender(now) {
 }
 let lastForecastCardKey = null;
 function forecastsRender(now) {
-  const f = data('forecasts'), actual = solarActualView(data('solar-today'), f, now);
+  const f = state.records.forecasts?.data, actual = solarActualView(data('solar-today'), f, now);
   const host = $('forecast-arrays');
   const kwh = value => finite(value) ? `${value.toFixed(2)} kWh` : '—';
   const difference = value => finite(value) ? `${value < 0 ? '−' : value > 0 ? '+' : ''}${Math.abs(value).toFixed(2)} kWh` : '—';
   const coverage = value => !finite(value.actual) ? 'No recorded generation' : finite(value.coverage) ? `${value.coverage.toFixed(1)}% elapsed coverage${value.partial ? ' · recorded so far' : ''}` : 'Coverage unavailable';
+  const cached = (id,horizon) => { const r = forecastEntry(f,id,horizon,now); return !!r && (r.cached || r.horizon !== horizon || state.records.forecasts?.error); };
   const arrays = [['fit', 'Original FIT (SW)'], ['hybrid_1', 'Hybrid (NW)'], ['hybrid_2', 'Hybrid (W)']].map(([id,label])=>({id,label,today:forecast(f,id,'today',now),tomorrow:forecast(f,id,'tomorrow',now),actual:actual.arrays[id]}));
-  const key = JSON.stringify(arrays.map(a=>[a.id,a.today,a.tomorrow,kwh(a.actual.actual),difference(a.actual.difference),coverage(a.actual),actual.mappingConfirmed,actual.available]));
+  const key = JSON.stringify(arrays.map(a=>[a.id,a.today,a.tomorrow,cached(a.id,'today'),cached(a.id,'tomorrow'),kwh(a.actual.actual),difference(a.actual.difference),coverage(a.actual),actual.mappingConfirmed,actual.available]));
   if (key!==lastForecastCardKey) {
     lastForecastCardKey=key;
     const cards=arrays.map(({id,label,today,tomorrow,actual:value})=>{
@@ -100,7 +101,7 @@ function forecastsRender(now) {
         const row = make('div', undefined, `forecast-row ${color}`);
         const bar = svgNode('svg', { viewBox: '0 0 50 14', 'aria-hidden': 'true' }); bar.append(svgNode('rect', { width: 50, height: 14, rx: 3, fill: '#29364a' }));
         if (finite(amount)) bar.append(svgNode('rect', { width: Math.min(50, amount / 10 * 50), height: 14, rx: 3, fill: horizon === 'today' ? '#76aaff' : '#47e28b' }));
-        row.append(bar, make('span', finite(amount) ? kwh(amount) : 'Unavailable')); row.setAttribute('aria-label', `${horizon}: ${finite(amount) ? amount.toFixed(2) + ' kilowatt-hours' : 'unavailable'}`); card.append(row);
+        row.append(bar, make('span', finite(amount) ? kwh(amount) + (cached(id,horizon) ? ' · Cached' : '') : 'Unavailable')); row.setAttribute('aria-label', `${horizon}: ${finite(amount) ? amount.toFixed(2) + ' kilowatt-hours' + (cached(id,horizon) ? ', cached' : '') : 'unavailable'}`); card.append(row);
       }
       const actualBlock=make('div',undefined,'forecast-actual');
       actualBlock.append(make('span','Actual today','muted'),make('strong',kwh(value.actual)),make('span',`Difference: ${difference(value.difference)}`,'muted'),make('small',id!=='fit' && actual.available && !actual.mappingConfirmed ? 'Orientation not confirmed' : coverage(value),'muted'));
@@ -113,8 +114,9 @@ function forecastsRender(now) {
   put('solar-actual-percent',finite(actual.combined.percent)?`${actual.combined.percent.toFixed(1)}%`:'—');
   put('solar-actual-quality',coverage(actual.combined));
   put('solar-actual-basis',`Actuals: FIT reported AC + estimated hybrid AC${actual.factors.length ? ' (DC × '+actual.factors.join(' / ')+')' : ''}; combined uses shared coverage. FIT 20 W keep-alive power direction remains unresolved. Differences are against a full-day forecast.`);
-  const stamps = (f?.forecasts ?? []).map(r => Date.parse(r.source_timestamps?.observed_at)).filter(Number.isFinite);
-  put('forecast-quality', stamps.length ? `Oldest source report: ${londonTime(Math.min(...stamps))}. Stale forecasts are excluded.` : 'Forecast source reports unavailable.');
+  const stamps = arrays.flatMap(a => ['today','tomorrow'].map(h => Date.parse(forecastEntry(f,a.id,h,now)?.source_timestamps?.observed_at))).filter(Number.isFinite);
+  const oldest = stamps.length ? new Intl.DateTimeFormat('en-GB',{timeZone:'Europe/London',day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'}).format(Math.min(...stamps)) : null;
+  put('forecast-quality', 'Latest available forecasts from Forecast.Solar via Home Assistant.' + (oldest ? ` Oldest source report: ${oldest}.` : ' No applicable source reports.') + (arrays.some(a => ['today','tomorrow'].some(h => cached(a.id,h))) ? ' Includes cached forecasts.' : ''));
 }
 const exportPeriods = [['daily', 'Export today'], ['monthly', 'Export this month'], ['yearly', 'Export this year']];
 const exportText = report => report.value === null ? report.note : `${report.value.toFixed(2)} kWh`;
@@ -235,7 +237,7 @@ async function fetchResource(key) {
     state.records[key] = { data: payload, lastSuccess: Date.now(), nextDue: Date.now() + delay, error: false };
     if (key === 'energy') state.lastLive = Date.now();
   } catch {
-    const old = state.records[key]; state.records[key] = { data: key==='heating' ? old?.data ?? null : null, lastSuccess: old?.lastSuccess, nextDue: Date.now() + Math.min(resources[key], 30000), error: true };
+    const old = state.records[key]; state.records[key] = { data: ['heating','forecasts'].includes(key) ? old?.data ?? null : null, lastSuccess: old?.lastSuccess, nextDue: Date.now() + Math.min(resources[key], 30000), error: true };
   } finally { clearTimeout(timeout); }
 }
 async function refresh(force = false) {
