@@ -154,7 +154,7 @@ done
 if [[ $healthy != true ]]; then rollback; exit 1; fi
 # Probe bounded read paths rather than whole-history statistics or modelling
 # scans, whose runtime depends on the size and speed of the Pi's storage.
-for path in / /api/health /api/version /api/energy /api/forecasts '/api/history/samples?metric=household&limit=1' /api/planner /api/demand-today '/api/demand-accuracy?days=7' /api/accounting; do
+for path in / /api/health /api/version /api/energy /api/forecasts '/api/history/samples?metric=household&limit=1' /api/planner /api/demand-today '/api/demand-accuracy?days=7' /api/accounting /api/heating; do
   echo "==> Checking $path"
   if ! curl -fsS --max-time 90 -o /dev/null "http://127.0.0.1:3001$path"; then rollback; exit 1; fi
 done

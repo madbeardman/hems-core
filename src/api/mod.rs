@@ -79,6 +79,15 @@ pub struct CollectionConfig {
     forecast_confirmed: bool,
 }
 impl CollectionConfig {
+    pub(crate) fn solar_actual_mapping(&self) -> crate::solar_today::Mapping {
+        let entities = ["fit_pv", "hybrid_pv_1", "hybrid_pv_2"]
+            .map(|key| self.sources.get(key).cloned().unwrap_or_default());
+        crate::solar_today::Mapping::new(
+            self.pv_confirmed,
+            entities,
+            std::env::var("HEMS_SOLAR_NW_PV_INPUT").ok().as_deref(),
+        )
+    }
     pub(crate) fn accounting_settings(&self, hybrid_dc_to_ac: f64) -> crate::accounting::Settings {
         crate::accounting::Settings {
             pv_confirmed: self.pv_confirmed,

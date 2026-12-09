@@ -280,7 +280,7 @@ async fn file_report_uses_read_only_snapshot_and_preserves_existing_records() {
         );
         assert_eq!(
             db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))?,
-            7
+            8
         );
         Ok(())
     })

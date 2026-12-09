@@ -11,6 +11,8 @@ mod home_assistant;
 mod modelling;
 mod planner;
 mod power_history;
+mod salus;
+mod solar_today;
 mod weather;
 
 use axum::Router;
@@ -60,7 +62,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         weather_collector,
         stop_rx.clone(),
     );
+    let (heating, heating_collector) = salus::start(history.clone(), stop_rx.clone());
     let app = Router::new()
+        .nest("/api/heating", salus::router(heating))
+        .nest(
+            "/api/solar-today",
+            solar_today::router(history.clone(), state.collection.solar_actual_mapping()),
+        )
         .nest(
             "/api/modelling",
             modelling::router(history.clone(), modelling_settings),
@@ -99,6 +107,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .await?;
     collector.await?;
     cost_collector.await?;
+    if let Some(heating_collector) = heating_collector {
+        heating_collector.await?;
+    }
     if let Some(calibration) = calibration {
         calibration.await?;
     }

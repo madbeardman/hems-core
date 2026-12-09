@@ -141,7 +141,7 @@ pub(crate) const MODELLING_SAMPLE_FILTER: &str = "
 
 fn migrate(db: &mut Connection) -> Result<(), Error> {
     let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-    if version > 7 {
+    if version > 8 {
         return Err("History database is newer than this binary".into());
     }
     if version == 0 {
@@ -281,6 +281,23 @@ fn migrate(db: &mut Connection) -> Result<(), Error> {
         tx.execute(
             "INSERT INTO accounting_tracking VALUES (1, ?1, ?2)",
             params![started, started.div_euclid(1800) * 1800],
+        )?;
+        tx.commit()?;
+    }
+    if version < 8 {
+        let tx = db.transaction()?;
+        tx.execute_batch(
+            "CREATE TABLE heating_demand_observations (
+                id INTEGER PRIMARY KEY,
+                observed_at_ms INTEGER NOT NULL,
+                demand_on INTEGER NOT NULL CHECK(demand_on IN (0,1)),
+                source_updated_at_ms INTEGER,
+                temperature_c REAL,
+                target_c REAL,
+                kind TEXT NOT NULL CHECK(kind IN ('initial','transition','checkpoint','recovery'))
+             );
+             CREATE INDEX heating_demand_observed ON heating_demand_observations(observed_at_ms);
+             PRAGMA user_version=8;",
         )?;
         tx.commit()?;
     }
@@ -659,7 +676,8 @@ async fn status(State(h): State<History>) -> ApiResult {
             "SELECT MAX(fetched_at) FROM samples WHERE sampled_at=(SELECT MAX(sampled_at) FROM samples)",
             [], |r| r.get(0),
         )?;
-        Ok(json!({"schema_version":1,"sample_interval_seconds":interval,"retention_days":days,"counts":counts,"last_sample_fetch":latest}))
+        let database_schema_version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        Ok(json!({"schema_version":1,"database_schema_version":database_schema_version,"sample_interval_seconds":interval,"retention_days":days,"counts":counts,"last_sample_fetch":latest}))
     }).await.map_err(unavailable)?;
     Ok(Json(result))
 }
@@ -696,12 +714,18 @@ mod tests {
         assert_eq!(
             db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
                 .unwrap(),
-            7
+            8
         );
-        for table in ["samples", "snapshots", "prices", "household_plans"] {
+        for table in [
+            "samples",
+            "snapshots",
+            "prices",
+            "household_plans",
+            "heating_demand_observations",
+        ] {
             db.prepare(&format!("SELECT * FROM {table}")).unwrap();
         }
-        db.execute_batch("PRAGMA user_version=8").unwrap();
+        db.execute_batch("PRAGMA user_version=9").unwrap();
         assert!(migrate(&mut db).is_err());
         let mut broken = Connection::open_in_memory().unwrap();
         broken
@@ -717,11 +741,53 @@ mod tests {
         );
     }
     #[test]
+    fn upgrading_v7_adds_empty_heating_history_and_preserves_accounting() {
+        let mut db = Connection::open_in_memory().unwrap();
+        migrate(&mut db).unwrap();
+        db.execute_batch(
+            "DROP TABLE heating_demand_observations; PRAGMA user_version=7;
+            UPDATE accounting_tracking SET started_at=42,next_finalize=0;
+            INSERT INTO accounting_intervals VALUES (0,1800,'1970-01-01',1,2400,4,'{}');",
+        )
+        .unwrap();
+        migrate(&mut db).unwrap();
+        migrate(&mut db).unwrap();
+        assert_eq!(
+            db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            8
+        );
+        assert_eq!(
+            db.query_row(
+                "SELECT count(*) FROM heating_demand_observations",
+                [],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
+            0
+        );
+        assert_eq!(
+            db.query_row(
+                "SELECT methodology_version FROM accounting_intervals",
+                [],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
+            4
+        );
+        assert_eq!(
+            db.query_row("SELECT started_at FROM accounting_tracking", [], |r| r
+                .get::<_, i64>(0))
+                .unwrap(),
+            42
+        );
+    }
+    #[test]
     fn upgrading_v6_keeps_step_five_recording_and_does_not_backfill_accounting() {
         let mut db = Connection::open_in_memory().unwrap();
         migrate(&mut db).unwrap();
         db.execute_batch(
-            "DROP TABLE accounting_intervals; DROP TABLE accounting_tracking;
+            "DROP TABLE heating_demand_observations; DROP TABLE accounting_intervals; DROP TABLE accounting_tracking;
              PRAGMA user_version=6;
              UPDATE household_tracking SET started_at=42;
              INSERT INTO household_actuals (day,actual_kwh,covered_seconds,reconciled_at)
@@ -764,7 +830,7 @@ mod tests {
         let mut db = Connection::open_in_memory().unwrap();
         migrate(&mut db).unwrap();
         db.execute_batch(
-            "DROP TABLE household_live;
+            "DROP TABLE heating_demand_observations; DROP TABLE household_live;
              DROP TABLE household_tracking;
              DROP TABLE accounting_tracking;
              DROP TABLE accounting_intervals;
@@ -789,7 +855,7 @@ mod tests {
         let mut db = Connection::open_in_memory().unwrap();
         migrate(&mut db).unwrap();
         db.execute_batch(
-            "DROP TABLE household_live;
+            "DROP TABLE heating_demand_observations; DROP TABLE household_live;
              DROP TABLE household_tracking;
              DROP TABLE accounting_tracking;
              DROP TABLE accounting_intervals;
@@ -839,7 +905,7 @@ mod tests {
         let mut db = Connection::open_in_memory().unwrap();
         migrate(&mut db).unwrap();
         db.execute_batch(
-            r#"DROP TABLE household_live;
+            r#"DROP TABLE heating_demand_observations; DROP TABLE household_live;
              DROP TABLE household_tracking;
              DROP TABLE accounting_tracking;
              DROP TABLE accounting_intervals;

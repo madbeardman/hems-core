@@ -1,6 +1,6 @@
 [package]
 name = "hems-core"
-version = "0.4.4"
+version = "0.5.2"
 edition = "2024"
 
 [dependencies]
@@ -13,3 +13,6 @@ tokio = { version = "1.54.1", features = ["full"] }
 chrono = { version = "0.4", features = ["serde"] }
 rusqlite = { version = "0.38", features = ["bundled"] }
 chrono-tz = "0.10"
+
+md-5 = "0.10.6"
+roxmltree = "0.21.1"

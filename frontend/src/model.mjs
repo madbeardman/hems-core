@@ -180,3 +180,49 @@ export function savingsDisplay(report) {
     percent: finite(f.percentage_reduction) ? `${f.percentage_reduction.toFixed(1)}%` : '—',
     standalone: money(f.standalone_actual_import_gbp) };
 }
+
+export function heatingView(payload, now = Date.now(), transportFailed = false) {
+  if (payload?.enabled !== true) return null;
+  const received = Date.parse(payload.last_successful_retrieval_at);
+  const age = Number.isFinite(received) ? Math.max(0,(now-received)/1000) : Infinity;
+  const polling = finite(payload.polling_interval_seconds) && payload.polling_interval_seconds > 0 ? payload.polling_interval_seconds : null;
+  const staleAfter = finite(payload.stale_after_seconds) && payload.stale_after_seconds > 0 ? payload.stale_after_seconds : 3600;
+  const stale = Number.isFinite(received) && age > staleAfter;
+  const lastKnown = transportFailed || payload.connection_status !== 'connected' || payload.thermostat_online === false || payload.freshness === 'device_offline';
+  const uncertain = stale || lastKnown || !Number.isFinite(received);
+  const demand = payload.heating_demand === true ? 'On' : payload.heating_demand === false ? 'Off' : 'Unavailable';
+  const temp = v => finite(v) ? `${v.toFixed(1)}°C` : '—';
+  const mode = ({automatic:'Automatic programme',hold:'Hold',holiday:'Holiday',off:'Off',frost_protection:'Frost protection'})[payload.operating_mode] ?? 'Mode unavailable';
+  const scheduled = payload.next_normal_session;
+  const next = Date.parse(scheduled?.at);
+  let nextLabel = '—';
+  if (Number.isFinite(next) && next > now) {
+    const date = londonDateKey(next), today = londonDateKey(now);
+    const [y,m,d] = today.split('-').map(Number);
+    const tomorrow = new Date(Date.UTC(y,m-1,d+1)).toISOString().slice(0,10);
+    const prefix = date===today ? '' : date===tomorrow ? 'Tomorrow ' : new Intl.DateTimeFormat('en-GB',{timeZone:'Europe/London',weekday:'short',day:'numeric',month:'short'}).format(next)+' ';
+    nextLabel = prefix+londonTime(next);
+  }
+  const status = transportFailed ? 'HEMS connection unavailable' : payload.connection_status==='configuration_error' ? 'Salus configuration needed' : payload.connection_status==='connecting' ? 'Connecting to Salus' : payload.connection_status!=='connected' ? 'Salus unavailable' : payload.thermostat_online===false ? 'Salus connected · thermostat offline' : stale ? 'Salus data stale' : payload.thermostat_online===true ? 'Salus connected' : 'Salus connected · device status unknown';
+  const receivedLabel = Number.isFinite(received) ? `Last received ${new Intl.DateTimeFormat('en-GB',{timeZone:'Europe/London',dateStyle:'medium',timeStyle:'short'}).format(received)}` : 'No successful retrieval';
+  const detail = [receivedLabel,polling===null ? null : `Polling every ${polling}s`,stale ? 'Last-known data · stale' : lastKnown && Number.isFinite(received) ? 'Last-known data · connection or device unavailable' : null,'Thermostat demand, not burner activity'].filter(Boolean).join(' · ');
+  return {demand, temperature:temp(payload.current_temperature_c),target:temp(payload.target_temperature_c),next:nextLabel,
+    nextTarget:nextLabel==='—' ? '—' : temp(scheduled.target_c),nextHeading:payload.operating_mode==='automatic' && !uncertain ? 'Next session' : 'Next normal session',
+    mode,detail,status,active:payload.heating_demand===true && !uncertain,
+    connected:!uncertain, freshness:stale?'stale':payload.thermostat_online===false?'device_offline':lastKnown && Number.isFinite(received)?'last_known':Number.isFinite(received)?'fresh':'unavailable'};
+}
+
+// Recorded AC-equivalent solar energy today; forecast is a full-day estimate,
+// so a negative difference while accumulating is not a failure.
+export function solarActualView(payload, forecasts, now = Date.now()) {
+  const valid = payload?.date === londonDateKey(now);
+  const comparison = (entry, forecastKwh) => {
+    const actual = valid && finite(entry?.actual_kwh) && entry.actual_kwh >= 0 && entry.covered_seconds > 0 ? entry.actual_kwh : null;
+    const difference = finite(actual) && finite(forecastKwh) ? actual - forecastKwh : null;
+    return { actual, difference, coverage: finite(actual) && finite(entry?.coverage_percent) ? entry.coverage_percent : null,
+      partial: finite(actual) && entry?.status === 'partial', percent: finite(actual) && finite(forecastKwh) && forecastKwh > 0 ? actual/forecastKwh*100 : null };
+  };
+  return { arrays: Object.fromEntries(['fit','hybrid_1','hybrid_2'].map(id => [id,comparison(payload?.arrays?.[id],forecast(forecasts,id,'today',now))])),
+    combined: comparison(payload?.combined,forecastTotal(forecasts,'today',now)), mappingConfirmed: valid && payload.mapping_confirmed === true,
+    factors: valid ? (payload.hybrid_dc_to_ac_factors ?? []).filter(finite) : [], available: valid };
+}

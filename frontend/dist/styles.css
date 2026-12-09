@@ -301,3 +301,31 @@
 @media(max-width: 1150px) { .savings-figures { grid-template-columns: repeat(2,minmax(0,1fr)); } }
 @media(max-width: 700px) { .savings-detail-grid { grid-template-columns: 1fr; } }
 @media(max-width: 400px) { .savings-figures { grid-template-columns: 1fr; } .savings-controls label { flex-wrap: wrap; } }
+
+/* Central heating — compact read-only overview, matching existing dashboard cards. */
+.heating-card { margin-top: 16px; }
+.heating-heading { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:6px 16px; margin-bottom:14px; }
+.heating-heading h2 { margin:0; }
+.heating-flame { color:var(--muted); }
+.heating-card[data-demand="active"] .heating-flame, .heating-card[data-demand="active"] #heating-demand { color:#ffad67; }
+.heating-connection { display:inline-flex; align-items:center; gap:8px; font-size:.8rem; color:var(--muted); }
+.heating-connection .dot { flex-shrink:0; }
+.heating-metrics { display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); gap:12px; margin:0 0 12px; }
+.heating-metrics dt { color:var(--muted); font-size:.78rem; }
+.heating-metrics dd { font-size:clamp(1rem,2.2vw,1.65rem); font-weight:700; font-variant-numeric:tabular-nums; overflow-wrap:anywhere; }
+.heating-meta { display:flex; justify-content:space-between; flex-wrap:wrap; gap:5px 16px; border-top:1px solid var(--border); padding-top:10px; }
+.heating-card[data-freshness="stale"] .heating-metrics dd, .heating-card[data-freshness="device_offline"] .heating-metrics dd, .heating-card[data-freshness="last_known"] .heating-metrics dd { color:var(--muted); }
+@media(max-width:1050px) { .heating-metrics { grid-template-columns:repeat(3,minmax(0,1fr)); } }
+@media(max-width:540px) { .heating-metrics { grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; } .heating-card { margin-top:12px; } }
+
+/* Solar actuals use neutral differences while daily generation accumulates. */
+.forecast-actual { display:grid; gap:3px; border-top:1px solid var(--border); padding-top:8px; margin-top:8px; grid-column:1/-1; font-size:.75rem; min-width:0; }
+.forecast-actual strong { color:var(--text); font-size:1rem; font-variant-numeric:tabular-nums; }
+.forecast-actual small { font-size:.68rem; }
+.solar-actual-summary { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:8px; margin-top:10px; }
+.solar-actual-summary > div { display:grid; gap:3px; min-width:0; }
+.solar-actual-summary span { color:var(--muted); font-size:.75rem; }
+.solar-actual-summary strong { font-size:1.1rem; font-variant-numeric:tabular-nums; overflow-wrap:anywhere; }
+.solar-actual-summary p { grid-column:1/-1; margin:0; }
+#solar-actual-basis { margin-top:8px; }
+@media(max-width:400px) { .solar-actual-summary { grid-template-columns:repeat(2,minmax(0,1fr)); } }
